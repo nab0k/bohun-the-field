@@ -29,7 +29,7 @@ DUE_SQL = """with c as (
     exists (select 1 from companies.profile_claim p where p.company_id = c.id and p.qa_status = 'APPROVED') as has_card,
     -- the same rule as queue.route (01.12.2026: the two differed, 470 companies filled the plan and were never taken)
     (coalesce(c.country in (""" + ', '.join(f"'{x}'" for x in sorted(OPEN_REGISTER)) + """), false)
-      or exists (select 1 from companies.company_identifier i where i.company_id = c.id and i.scheme = 'LEI')
+      or exists (select 1 from companies.company_identifier i where i.company_id = c.id and i.scheme in ('LEI', 'EU_PIC'))
       or (c.country = 'PL' and exists (select 1 from companies.company_identifier i where i.company_id = c.id
                                        and i.scheme = 'NATIONAL:PL'))) as has_route,
     (select max(a.attempted_at) from companies.card_attempt a where a.company_id = c.id) as last_card,

@@ -235,3 +235,47 @@ def resolve_lei(name, lei, opener=urllib.request.urlopen):
     if (e.get("status") or "ACTIVE") != "ACTIVE":
         return {"decision": "not_found", "nearest": [row["legal_name"]], "reason": "LEI entity not active"}
     return _decide(name, [row], lambda r: r["legal_name"])
+
+
+# --- EU participant code (PIC) --------------------------------------------------------------------
+# Owner 01.12.2026 (D-20261201-COMPANY-SOURCES-GROWTH-G2): a PIC validated by the European Commission is enough to
+# identify the legal entity when no open national register and no LEI are known (542 EDF participants had none).
+# The legal name, country and city come from the participant list of the company's EDF project on the EU portal
+# (the same public index as sources/edf.py); a later LEI or national register takes over (route order in queue.py).
+def resolve_pic(name, pic, projects, opener=urllib.request.urlopen):
+    """PIC + EDF project numbers -> result in the shape of the other registers; exact legal name rule as for GLEIF."""
+    from . import edf_projects as P  # noqa: PLC0415 — one module per source, imported where it is used
+    from ..normalize import country_iso2  # noqa: PLC0415
+    if not projects:
+        return {"decision": "not_found", "nearest": [], "reason": "EU portal: no EDF project of this company is known"}
+    try:
+        data = P._post(list(projects)[:20], opener)
+    except Exception as e:  # noqa: BLE001
+        return {"decision": "error", "reason": f"EU portal: {type(e).__name__}"}
+    rows = []
+    for item in data.get("results") or []:
+        md = item.get("metadata") or {}
+        if (P._first(md, "language") or "en") != "en":
+            continue
+        pid = P._first(md, "projectId")
+        try:
+            people = json.loads(P._first(md, "participants") or "[]")
+        except ValueError:
+            people = []
+        for p in people:
+            if str(p.get("pic") or "").strip() != str(pic):
+                continue
+            country = country_iso2(((p.get("postalAddress") or {}).get("countryCode") or {}).get("abbreviation"))
+            if p.get("type") != "PRC":  # a university, research centre or public body is not a company card
+                return {"decision": "not_found", "nearest": [p.get("legalName")],
+                        "reason": f"EU portal: participant type {p.get('type') or '?'} is not a private company"}
+            rows.append({"scheme": "EU_PIC", "id": str(pic), "legal_name": p.get("legalName"), "founded": None,
+                         "city": None if country == "UA" else (((p.get("postalAddress") or {}).get("city") or "").title() or None),
+                         "country": country, "activity": [], "registered_as": None,
+                         "source_url": P.PAGE.format(id=pid)})
+            break
+        if rows:
+            break
+    if not rows:
+        return {"decision": "not_found", "nearest": [], "reason": "EU portal: PIC not among the participants of its projects"}
+    return _decide(name, rows, lambda r: r["legal_name"])

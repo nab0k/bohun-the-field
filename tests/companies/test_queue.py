@@ -42,6 +42,19 @@ class TestRoute(unittest.TestCase):
         self.assertNotIn('PL', OPEN_REGISTER)
         self.assertIn("c.country = 'PL' and exists", F.DUE_SQL)  # Poland only with a number (or an LEI)
         self.assertEqual(set(Rt.REGISTER_COUNTRIES), OPEN_REGISTER)  # the route step looks up the rest
+        self.assertIn("i.scheme in ('LEI', 'EU_PIC')", F.DUE_SQL)  # 01.12.2026: a PIC is a route in both places
+        from collectors.companies.queue import EXPORT_SQL
+        self.assertIn("i.scheme = 'EU_PIC') as pic", EXPORT_SQL)
+
+    def test_eu_pic_route(self):  # owner 01.12.2026, D-20261201-COMPANY-SOURCES-GROWTH-G2
+        from collectors.companies.autofill import ROUTES
+        from collectors.companies.queue import route
+        self.assertEqual(route(co('x', 'Indra SA', 'ES', pic=True))[0], 'eu_pic')
+        self.assertEqual(route(co('x', 'Indra SA', 'ES', pic=True, lei=True))[0], 'lei')  # LEI first
+        self.assertEqual(route(co('x', 'Patria Oyj', 'FI', pic=True))[0], 'open_register')  # register first
+        self.assertEqual(route(co('x', 'Y SA', None, pic=True))[0], 'eu_pic')
+        self.assertEqual(route(co('x', 'Y SA', 'ES'))[0], 'no_route')
+        self.assertIn('eu_pic', ROUTES)
 
 
 class TestBuild(unittest.TestCase):
@@ -59,7 +72,7 @@ class TestBuild(unittest.TestCase):
         self.assertEqual([x['company_id'] for x in q], ['ev', 'sig', 'fi', 'lei', 'de', 'none'])
         self.assertIn('syn-1', q[0]['reason'])
         self.assertIn('route: NO', q[0]['reason'])
-        self.assertEqual(counts, {'event': 2, 'open_register': 1, 'lei': 1, 'no_route': 1, 'no_country': 1})
+        self.assertEqual(counts, {'event': 2, 'open_register': 1, 'lei': 1, 'eu_pic': 0, 'no_route': 1, 'no_country': 1})
         self.assertEqual([x['position'] for x in q], [1, 2, 3, 4, 5, 6])
 
     def test_old_or_unapproved_events_ignored(self):
