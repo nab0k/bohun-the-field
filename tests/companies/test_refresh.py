@@ -41,6 +41,13 @@ class Schedule(unittest.TestCase):
     def test_route_attempt_does_not_count_as_a_card_check(self):  # 797 companies never filled, 25.11.2026
         self.assertIn('case when has_card or has_route then last_card', F.DUE_SQL)
 
+    def test_products_catchup_after_events_before_schedule(self):  # 01.12.2026, after PR 290
+        fresh = dict(row('site-no-prod', True, 'L3', True, '2026-11-20', size=1), catchup=True)  # 3 days < 60
+        rows = [row('l3-old', True, 'L3', True, '2026-08-01', size=50), fresh,
+                row('event', False, None, True, '2026-11-22', True)]
+        self.assertEqual([r['id'] for r, t, k in F.due(rows, T)], ['event', 'site-no-prod', 'l3-old'])
+        self.assertIn("last_card < date '2026-12-01'", F.DUE_SQL)  # once: a refresh after the date ends it
+
     def test_metric(self):
         rows = [row('a', True, 'L3', True, '2026-11-01'), row('b', True, 'L1', True, '2026-10-01'),
                 row('c', False, None, False, None), row('d', False, None, True, '2026-11-23')]
