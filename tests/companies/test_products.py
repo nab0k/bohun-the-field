@@ -120,6 +120,24 @@ class TestVerify(unittest.TestCase):
                   'Anti Drone ammunition', 'XRG Defense cartridges for self-defense solutions']
         self.assertEqual([bool(P.MILITARY.search(q)) for q in quotes], [True, True, True, False, False])
 
+    def test_not_products_dropped(self):  # catch-up trial 01.12.2026: Telespazio, Diager, YTSAB
+        page = {'url': 'https://x.example/p', 'text': 'We offer TQMS (Telespazio Quality Management System). '
+                'Perçage de précision. System development for partners. The Cockerill® 3000 Series turret. '
+                'U-Hawk is our new aircraft. Bornes de recharge rapides. Tomahawk controls robots.'}
+        items = [{'name': n, 'kind': 'service' if n.startswith('Bornes') else 'product', 'specialized': False, 'quote': q,
+                  'url': page['url']} for n, q in [
+            ('TQMS (Telespazio Quality Management System)', 'We offer TQMS (Telespazio Quality Management System).'),
+            ('Perçage', 'Perçage de précision.'), ('System development', 'System development for partners.'),
+            ('Bornes de recharge', 'Bornes de recharge rapides.'),
+            ('Cockerill® 3000 Series', 'The Cockerill® 3000 Series turret.'),
+            ('U-Hawk', 'U-Hawk is our new aircraft.'), ('Tomahawk', 'Tomahawk controls robots.')]]
+        kept, rejected = P.verify(items, [page])
+        self.assertEqual([k['name'] for k in kept], ['Cockerill® 3000 Series', 'U-Hawk', 'Tomahawk'])
+        self.assertEqual(len(rejected), 4)
+        self.assertTrue(all(r['reason'].startswith('not a product') for r in rejected))
+        self.assertFalse(P.generic('Marine clutches', 'product'))  # a product line in plain words stays
+        self.assertTrue(P.generic('Market studies and opportunity assessments', 'service'))
+
     def test_parse_tolerates_fences(self):
         self.assertEqual(P.parse('```json\n{"items": [{"name": "A"}]}\n```'), [{'name': 'A'}])
         self.assertEqual(P.parse('no json here'), [])
