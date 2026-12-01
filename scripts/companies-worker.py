@@ -116,7 +116,7 @@ def main():
                 s = A.run(conn, os.environ, limit=len(refresh_ids), write=a.write, minutes=max(1, left() - 7),
                           log=quiet, only=refresh_ids, refresh=True)
                 report['refresh'] = s.get('outcomes')
-                changed = changed or bool((s.get('outcomes') or {}).get('refreshed'))
+                changed = changed or any((s.get('outcomes') or {}).get(k) for k in ('refreshed', 'products_added'))
         except Exception as e:  # noqa: BLE001
             report['cards_error'] = type(e).__name__
         try:  # 3b. contracts (US, Canada)

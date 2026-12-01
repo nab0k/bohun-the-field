@@ -13,6 +13,8 @@ Every network call goes through `opener` / `search` so tests run offline.
 """
 import json
 import re
+import time
+import urllib.error
 import unicodedata
 import urllib.parse
 import urllib.request
@@ -119,23 +121,39 @@ def registry(c, opener=urllib.request.urlopen):
 WD_API = 'https://www.wikidata.org/w/api.php?'
 
 
+WD_UA = 'BOHUN-research/1.0 (+https://github.com/nab0k/bohun-the-field; low volume, non-commercial)'
+
+
+def _wd(params, opener, tries=2):
+    """Wikimedia asks automated clients to name a contact; a 429 / 5xx waits and tries once more."""
+    url = WD_API + urllib.parse.urlencode({**params, 'format': 'json'})
+    for n in range(tries):
+        try:
+            req = urllib.request.Request(url, headers={'User-Agent': WD_UA, 'Accept': 'application/json'})
+            with opener(req, timeout=30) as r:
+                return json.loads(r.read().decode('utf-8', 'replace'))
+        except urllib.error.HTTPError as e:
+            if e.code not in (429, 500, 502, 503, 504) or n == tries - 1:
+                raise
+            time.sleep(5)
+
+
 def wikidata(c, opener=urllib.request.urlopen):
     """P856 of the item: by QID, else the item whose LEI (P1278) matches. The entity API, not SPARQL (25.11.2026:
-    the query service answered 429 «1 req / min» during an outage)."""
+    the query service answered 429 «1 req / min» during an outage). Returns the site, None, or 'error' (a failed
+    call: 25.11.2026 Aerovironment lost its Wikidata site to one and was put off for 30 days)."""
     ids = c.get('ids') or {}
     try:
         qid = ids.get('WIKIDATA')
         if not qid and ids.get('LEI'):
-            d = _json(WD_API + urllib.parse.urlencode({'action': 'query', 'list': 'search', 'format': 'json',
-                                                       'srsearch': f'haswbstatement:P1278={ids["LEI"]}'}), opener)
+            d = _wd({'action': 'query', 'list': 'search', 'srsearch': f'haswbstatement:P1278={ids["LEI"]}'}, opener)
             hits = d.get('query', {}).get('search') or []
             qid = hits[0]['title'] if len(hits) == 1 else None
         if not qid:
             return None
-        d = _json(WD_API + urllib.parse.urlencode({'action': 'wbgetclaims', 'entity': qid, 'property': 'P856',
-                                                   'format': 'json'}), opener)
+        d = _wd({'action': 'wbgetclaims', 'entity': qid, 'property': 'P856'}, opener)
     except Exception:  # noqa: BLE001
-        return None
+        return 'error'
     sites = [x['mainsnak'].get('datavalue', {}).get('value') for x in d.get('claims', {}).get('P856', [])]
     return next((s for s in sites if s), None)
 
@@ -235,11 +253,15 @@ def proof(c, text, reg_ids, trusted, url=None):
 
 def find(c, search=None, opener=urllib.request.urlopen, log=lambda *_: None):
     """{'website', 'via', 'proof'} or {'website': None, 'tried': [...]}. search(query) -> [{'url', 'title'}]."""
-    tried = []
+    tried, errors = [], []
     reg = registry(c, opener)
+    if reg.get('error'):
+        errors.append(f"register {reg['error']}")
     first = [(reg['site'], 'register', True)] if reg.get('site') else []
     wd = wikidata(c, opener)
-    if wd:
+    if wd == 'error':
+        errors.append('wikidata failed')
+    elif wd:
         first.append((wd, 'wikidata', True))
     for url, via, trusted in first:
         h = home(url)
@@ -250,9 +272,15 @@ def find(c, search=None, opener=urllib.request.urlopen, log=lambda *_: None):
             return {'website': page['url'], 'via': via, 'proof': why, 'ids': reg['ids'], 'tried': tried}
     if search:
         try:
-            found = candidates(search(query(c)), c)
+            results = search(query(c))
+            found = candidates(results, c)
+            if not found:  # 25.11.2026 Naval Group: «nothing to read» told nothing; the hosts show what search gave
+                hosts = [urllib.parse.urlsplit(r.get('url') or '').hostname for r in results]
+                tried.append({'via': 'search', 'result': ('no own site among: ' + ', '.join(h for h in hosts if h)[:300])
+                              if results else 'search gave no results'})
         except Exception as e:  # noqa: BLE001
             found = []
+            errors.append(f'search failed: {type(e).__name__}')
             tried.append({'via': 'search', 'result': f'search failed: {type(e).__name__}'})
         for h in found:
             page = read(h, opener)
@@ -260,7 +288,7 @@ def find(c, search=None, opener=urllib.request.urlopen, log=lambda *_: None):
             tried.append({'url': h, 'via': 'search', 'result': why or page.get('error') or 'no proof on the site'})
             if why:
                 return {'website': page['url'], 'via': 'search', 'proof': why, 'ids': reg['ids'], 'tried': tried}
-    return {'website': None, 'ids': reg['ids'], 'tried': tried}
+    return {'website': None, 'ids': reg['ids'], 'tried': tried, 'errors': errors}
 
 
 # --- web search chain -------------------------------------------------------------------------------------
@@ -303,7 +331,8 @@ TARGETS_SQL = """select c.id, c.name, c.country,
 from companies.company c
 where (c.website is null or c.website = '') and c.excluded_reason is null
   and not exists (select 1 from companies.website_attempt w where w.company_id = c.id
-                  and w.attempted_at > now() - interval '30 days'
+                  -- not found: again in 30 days; a failed source (error): the next day (25.11.2026)
+                  and w.attempted_at > now() - case when w.outcome = 'error' then interval '1 day' else interval '30 days' end
                   and (w.outcome <> 'waiting_for_search'
                        or w.attempted_at >= date_trunc('day', now(), 'UTC')))
   and (exists (select 1 from companies.profile_claim p where p.company_id = c.id and p.qa_status = 'APPROVED'
@@ -336,8 +365,9 @@ def run(conn, search=None, limit=4, write=False, daily=DAILY_SEARCHES, opener=ur
         allow = bool(search) and left > 0
         try:
             r = find(c, search=counted if allow else None, opener=opener)
-            outcome = 'found' if r['website'] else 'not_found'
-            reason = None if r['website'] else '; '.join(f"{t.get('url') or t.get('via')}: {t['result']}" for t in r['tried'])[:500] or 'nothing to read'
+            outcome = 'found' if r['website'] else ('error' if r.get('errors') else 'not_found')
+            reason = None if r['website'] else '; '.join(
+                [f"{t.get('url') or t.get('via')}: {t['result']}" for t in r['tried']] + r.get('errors', []))[:500] or 'nothing to read'
         except Exception as e:  # noqa: BLE001
             r, outcome, reason = {'website': None}, 'error', f'{type(e).__name__}: {str(e)[:120]}'
         left -= len(calls)
