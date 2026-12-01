@@ -32,6 +32,16 @@ class TestRoute(unittest.TestCase):
         self.assertEqual(route(co(1, 'A', 'DE', lei=True))[0], 'lei')
         self.assertEqual(route(co(1, 'A', 'DE'))[0], 'no_route')
         self.assertEqual(route(co(1, 'A', None))[0], 'no_country')
+        self.assertEqual(route(co(1, 'A', None, lei=True))[0], 'lei')  # 01.12.2026: country comes from GLEIF
+
+    def test_queue_and_schedule_agree(self):  # 01.12.2026: 470 due companies were never taken
+        from collectors.companies import refresh as F
+        from collectors.companies import route as Rt
+        from collectors.companies.queue import OPEN_REGISTER
+        self.assertIn('(' + ', '.join(f"'{x}'" for x in sorted(OPEN_REGISTER)) + ')', F.DUE_SQL)
+        self.assertNotIn('PL', OPEN_REGISTER)
+        self.assertIn("c.country = 'PL' and exists", F.DUE_SQL)  # Poland only with a number (or an LEI)
+        self.assertEqual(set(Rt.REGISTER_COUNTRIES), OPEN_REGISTER)  # the route step looks up the rest
 
 
 class TestBuild(unittest.TestCase):

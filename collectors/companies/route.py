@@ -10,7 +10,9 @@ from datetime import date
 
 from .sources import wikidata as W
 
-REGISTER_COUNTRIES = ('CZ', 'NO', 'FR', 'FI', 'PL')  # these have their own register route in autofill
+REGISTER_COUNTRIES = ('CZ', 'NO', 'FR', 'FI')  # these have their own register route in autofill
+# Poland needs a NIP/KRS or an LEI for its route (queue.route), so a Polish company without one is looked up here
+# (01.12.2026: 92 Polish companies were in neither step)
 RETRY_DAYS = 60
 SOURCE = 'B4CE-04 route {day}: {what}'
 
@@ -19,6 +21,8 @@ CANDIDATES_SQL = """select c.id, c.name, c.country,
 from companies.company c
 where c.excluded_reason is null
   and (c.country is null or c.country <> all(%(register)s))
+  and not (c.country = 'PL' and exists (select 1 from companies.company_identifier i where i.company_id = c.id
+                                        and i.scheme = 'NATIONAL:PL'))
   and not exists (select 1 from companies.company_identifier i where i.company_id = c.id and i.scheme in ('LEI', 'WIKIDATA'))
   and not exists (select 1 from companies.route_attempt a where a.company_id = c.id
                   and a.attempted_at > now() - make_interval(days => %(retry)s))

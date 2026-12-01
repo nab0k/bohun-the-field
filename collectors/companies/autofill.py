@@ -81,6 +81,8 @@ CARD_NOW_SQL = """select claim_ref, claim_value, review_note from companies.prof
 SUPERSEDE_SQL = """update companies.profile_claim set qa_status = 'REJECTED', updated_at = now(),
   review_note = review_note || ' | superseded by the refresh of ' || %(day)s
 where company_id = %(co)s and qa_status = 'APPROVED' and claim_ref !~ '^b4:(spend|ctr|sub)'"""  # contracts: their own step (EXP-035)
+COUNTRY_SQL = """update companies.company set country = %(country)s, updated_at = now()
+where id = %(co)s and country is null"""
 ATTEMPT_SQL = """insert into companies.card_attempt (company_id, run, outcome, level, reason) values (%s, %s, %s, %s, %s)"""
 
 
@@ -129,6 +131,8 @@ def identity(entry, ids, today, opener=urllib.request.urlopen):
     name, country = entry['name'], entry['country']
     if country == 'PL':
         krs = ids.get('KRS') or krs_from_nip(ids.get('NATIONAL:PL'), today, opener)
+        if not krs and ids.get('LEI'):
+            return R.resolve_lei(name, ids['LEI'], opener)
         if not krs:
             return {'decision': 'not_found', 'nearest': [],
                     'reason': 'no KRS number for this NIP in the VAT whitelist (sole trader or not registered in KRS)'}
@@ -348,6 +352,10 @@ def run(conn, env, limit=40, countries=None, write=False, today=None, minutes=50
             sig = signals.get(q['company_id'], [])
             entry = {'id': q['company_id'], 'name': q['name'], 'country': q['country'], 'route': q['route']}
             ident = identity(entry, ids, today)
+            if not entry['country'] and ident.get('decision') == 'matched' and ident.get('country'):
+                entry['country'] = ident['country']  # from GLEIF (01.12.2026: LEI known, country missing)
+                if write:
+                    conn.execute(COUNTRY_SQL, {'country': entry['country'], 'co': entry['id']})
             website = d.get('website')
             # a carded company is read even when its signals are weak: its level stands on its own sources
             # (25.11.2026: Lockheed's card stands on contracts, its signals only on association membership)

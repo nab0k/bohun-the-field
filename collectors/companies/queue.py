@@ -105,6 +105,8 @@ def event_mentions(companies, items, today, days=EVENT_DAYS):
 def route(c):
     country = c.get('country')
     if not country:
+        if c.get('lei'):  # 01.12.2026: 378 companies had an LEI but no country and were never filled
+            return 'lei', 'no country in the record: LEI known, legal name and country from GLEIF'
         return 'no_country', 'no country in the record: register route unknown'
     if country in OPEN_REGISTER:
         return 'open_register', f'{country}: free national register'

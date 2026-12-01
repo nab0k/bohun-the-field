@@ -230,6 +230,7 @@ def resolve_lei(name, lei, opener=urllib.request.urlopen):
     row = {"scheme": "LEI", "id": data.get("id") or lei, "legal_name": (e.get("legalName") or {}).get("name"),
            "founded": (e.get("creationDate") or "")[:10] or None,
            "city": ((e.get("legalAddress") or {}).get("city") or "").title() or None,
+           "country": (e.get("legalAddress") or {}).get("country") or None,
            "activity": [], "registered_as": e.get("registeredAs"), "source_url": LEI_DETAIL.format(lei=lei)}
     if (e.get("status") or "ACTIVE") != "ACTIVE":
         return {"decision": "not_found", "nearest": [row["legal_name"]], "reason": "LEI entity not active"}

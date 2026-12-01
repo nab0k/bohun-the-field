@@ -1,5 +1,6 @@
 """One card from the queue, any country (B4CE-04, slice 3.4). No network."""
 import io
+from datetime import date
 import json
 import unittest
 
@@ -63,6 +64,16 @@ class TestLei(unittest.TestCase):
         r = R.resolve_lei('Raytheon Company', 'LEI1', self.opener(rec))
         self.assertEqual((r['decision'], r['founded'], r['city'], r['registered_as']), ('matched', '1922-07-07', 'Arlington', '123'))
         self.assertEqual(R.resolve_lei('RTX Corporation', 'LEI1', self.opener(rec))['decision'], 'not_found')
+        rec['data']['attributes']['entity']['legalAddress']['country'] = 'US'
+        self.assertEqual(R.resolve_lei('Raytheon Company', 'LEI1', self.opener(rec))['country'], 'US')
+
+    def test_poland_without_krs_uses_the_lei(self):  # 01.12.2026
+        from collectors.companies import autofill as A
+        rec = {'data': {'id': 'LEI9', 'attributes': {'entity': {'legalName': {'name': 'WB ELECTRONICS S.A.'},
+               'status': 'ACTIVE', 'legalAddress': {'city': 'OŻARÓW', 'country': 'PL'}}}}}
+        r = A.identity({'name': 'WB Electronics S.A.', 'country': 'PL', 'route': 'open_register'}, {'LEI': 'LEI9'},
+                       date(2026, 12, 1), self.opener(rec))
+        self.assertEqual((r['decision'], r['scheme'], r['country']), ('matched', 'LEI', 'PL'))
 
     def test_inactive_lei(self):
         rec = {'data': {'id': 'L', 'attributes': {'entity': {'legalName': {'name': 'X AG'}, 'status': 'INACTIVE'}}}}

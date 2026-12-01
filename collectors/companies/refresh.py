@@ -17,6 +17,8 @@ autofill; companies without a route are left to the route step (LEI / Wikidata).
 """
 from datetime import date
 
+from .queue import OPEN_REGISTER
+
 PRODUCTS_SINCE = '2026-12-01'
 PERIODS = {'L1': 30, 'L2': 30, 'L3': 60, 'L4': 60, 'card': 60, 'route': 90, 'other': 180}
 
@@ -25,8 +27,11 @@ DUE_SQL = """with c as (
     (select p.claim_value->>'level' from companies.profile_claim p where p.company_id = c.id
        and p.claim_ref = 'b4:level' and p.qa_status = 'APPROVED' order by p.id desc limit 1) as level,
     exists (select 1 from companies.profile_claim p where p.company_id = c.id and p.qa_status = 'APPROVED') as has_card,
-    (coalesce(c.country in ('CZ','NO','FR','FI','PL'), false)
-      or exists (select 1 from companies.company_identifier i where i.company_id = c.id and i.scheme = 'LEI')) as has_route,
+    -- the same rule as queue.route (01.12.2026: the two differed, 470 companies filled the plan and were never taken)
+    (coalesce(c.country in (""" + ', '.join(f"'{x}'" for x in sorted(OPEN_REGISTER)) + """), false)
+      or exists (select 1 from companies.company_identifier i where i.company_id = c.id and i.scheme = 'LEI')
+      or (c.country = 'PL' and exists (select 1 from companies.company_identifier i where i.company_id = c.id
+                                       and i.scheme = 'NATIONAL:PL'))) as has_route,
     (select max(a.attempted_at) from companies.card_attempt a where a.company_id = c.id) as last_card,
     (select max(r.attempted_at) from companies.route_attempt r where r.company_id = c.id) as last_route,
     (select max(l.created_at) from companies.mention_link l where l.company_id = c.id) as last_event,
