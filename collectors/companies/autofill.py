@@ -281,6 +281,13 @@ def payload(c, run):
     return {'sources': sources, 'claims': claims}
 
 
+def products_only(data):
+    """The product claims of a payload and the website pages they cite."""
+    claims = [x for x in data['claims'] if x['ref'].startswith('b4:prod')]
+    used = {r for x in claims for r in x['srcs']}
+    return {'sources': [s for s in data['sources'] if s['ref'] in used], 'claims': claims}
+
+
 # --- run ------------------------------------------------------------------------------------------------
 def load_feed(opener=urllib.request.urlopen):
     try:
@@ -342,7 +349,9 @@ def run(conn, env, limit=40, countries=None, write=False, today=None, minutes=50
             entry = {'id': q['company_id'], 'name': q['name'], 'country': q['country'], 'route': q['route']}
             ident = identity(entry, ids, today)
             website = d.get('website')
-            if website and worth_site(sig) and ident.get('decision') == 'matched':
+            # a carded company is read even when its signals are weak: its level stands on its own sources
+            # (25.11.2026: Lockheed's card stands on contracts, its signals only on association membership)
+            if website and (worth_site(sig) or q.get('refresh')) and ident.get('decision') == 'matched':
                 site = read_site(website)
             else:
                 site = {'pages': [], 'skipped': [(None, 'no website in the record' if not website
@@ -359,6 +368,12 @@ def run(conn, env, limit=40, countries=None, write=False, today=None, minutes=50
                                           payload(c, run_label)['claims'])
             elif is_refresh:
                 outcome, reason = 'unchanged', f'card kept: new check gave {outcome} ({reason[:120]})'
+            if is_refresh and outcome == 'unchanged' and c['products']:
+                # the card in force stays; only its missing products are added (25.11.2026: a website found later)
+                now = conn.execute(CARD_NOW_SQL, {'co': c['company_id']}).fetchall()
+                if not any(str(x.get('claim_ref') or '').startswith('b4:prod') for x in now) and all(
+                        str(x.get('review_note') or '').startswith('B4CE-04') for x in now):
+                    outcome, reason = 'products_added', f"products added: {len(c['products'])}, card kept"
             if outcome == 'write':
                 regno = json.dumps({'scheme': ident['scheme'], 'value': ident['id']})
                 twin = conn.execute(SAME_ENTITY_SQL, {'v': regno, 'co': c['company_id']}).fetchone()
@@ -390,11 +405,20 @@ def run(conn, env, limit=40, countries=None, write=False, today=None, minutes=50
                                                  'note': note + ' | refresh'})
                 summary['claims'] += len(data['claims'])
                 summary['written'].append(f"{c['country']} {c['name']} {c['level']} refreshed")
+            elif outcome == 'products_added':
+                data = products_only(payload(c, run_label))
+                if write:
+                    with conn.transaction():
+                        conn.execute(WRITE_SQL, {'j': json.dumps(data, ensure_ascii=False), 'day': today.isoformat(),
+                                                 'note': note + ' | products'})
+                summary['claims'] += len(data['claims'])
+                summary['written'].append(f"{c['country']} {c['name']} products added")
             elif outcome.startswith('held') or outcome == 'skipped':
                 summary['held'].append(f"{c['country']} {c['name']}: {reason}")
             if write:
                 with conn.transaction():
-                    conn.execute(ATTEMPT_SQL, (c['company_id'], run_label, outcome, c['level'], reason[:500]))
+                    conn.execute(ATTEMPT_SQL, (c['company_id'], run_label, 'refreshed' if outcome == 'products_added' else outcome,
+                                               c['level'], reason[:500]))
             summary['outcomes'][outcome] = summary['outcomes'].get(outcome, 0) + 1
             # The log is public: a name is shown only for a legal entity matched in a register (a sole trader's
             # name is a person's name and stays out, e.g. Polish entries without KRS).

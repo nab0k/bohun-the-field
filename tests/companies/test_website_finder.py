@@ -171,3 +171,32 @@ class Step(unittest.TestCase):
         old = [{'claim_ref': 'b4:level', 'claim_value': {'level': 'L4'}, 'review_note': 'B4CE-04 auto'}]
         new = [{'ref': 'b4:level', 'value': {'level': 'L4'}}, {'ref': 'b4:prod1', 'value': {}}]
         self.assertEqual(A.compare(old, new)[0], 'refreshed')
+
+
+class Followups(unittest.TestCase):
+    """25.11.2026, first live pass: three gaps."""
+
+    def test_failed_wikidata_is_an_error_retried_the_next_day(self):
+        c = {'id': 'co_a', 'name': 'Aerovironment', 'legal_name': 'AEROVIRONMENT, INC', 'country': 'US',
+             'city': 'Simi Valley', 'ids': {'WIKIDATA': 'Q919300'}, 'has_card': True}
+        conn = FakeConn([c])
+        W.run(conn, search=lambda q: [], write=True, opener=opener({}))
+        self.assertEqual(conn.writes[0][1]['outcome'], 'error')
+        self.assertIn('wikidata failed', conn.writes[0][1]['reason'])
+        self.assertIn("interval '1 day'", W.TARGETS_SQL)
+        self.assertIn('waiting_for_search', W.TARGETS_SQL)
+
+    def test_search_hosts_are_kept_when_no_own_site(self):
+        c = {'name': 'NAVAL GROUP', 'country': 'FR', 'city': 'PARIS', 'ids': {}}
+        r = W.find(c, search=lambda q: [{'url': 'https://en.wikipedia.org/wiki/Naval_Group'},
+                                        {'url': 'https://www.linkedin.com/company/naval-group'}], opener=opener({}))
+        self.assertIn('en.wikipedia.org', r['tried'][-1]['result'])
+
+    def test_products_only_keeps_product_claims_and_their_pages(self):
+        from collectors.companies import autofill as A
+        data = {'sources': [{'ref': 'b4:reg'}, {'ref': 'b4:page:1'}, {'ref': 'b4:ev:1'}],
+                'claims': [{'ref': 'b4:level', 'srcs': ['b4:ev:1']}, {'ref': 'b4:prod1', 'srcs': ['b4:page:1']},
+                           {'ref': 'b4:legal_name', 'srcs': ['b4:reg']}]}
+        got = A.products_only(data)
+        self.assertEqual([x['ref'] for x in got['claims']], ['b4:prod1'])
+        self.assertEqual([x['ref'] for x in got['sources']], ['b4:page:1'])
