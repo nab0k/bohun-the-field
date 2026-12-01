@@ -32,9 +32,40 @@ MILITARY = re.compile(
 # An item also meant for civil use is dual-use, not military-specific (trial 21.11.2026, VZLU MiYa).
 DUAL = re.compile(r'\b(civil\w*|commercial|komerčn\w*|siviili\w*|dual[- ]use|dvojího užití)\b', re.I)
 KINDS = {'product', 'service', 'component'}
+# Not a product (trial 01.12.2026 after the catch-up: Telespazio TQMS/TPAS, Diager «Perçage, Fraisage», YTSAB
+# «System development»): quality documents and certificates, and activities or capabilities described in plain words.
+NOT_PRODUCT = re.compile(
+    r'\b(quality (?:management|assurance|policy|manual|standard)|certificat\w*|certified|iso ?\d{3,5}|as ?9100|'
+    r'en ?9100|aqap\w*|quality standards?|polic(?:y|ies)\b|terms and conditions|privacy|careers?\b|about us|'
+    r'contact us|^contact$)', re.I)
+ACTIVITY = re.compile(
+    r'^(?:(?:custom |precision |cnc )?(?:drilling|milling|boring|turning|grinding|sharpening|machining|welding|'
+    r'cutting|perçage|fraisage|alésage|affûtage|usinage|tournage|soudage|rectification|découpe)|'
+    r'(?:system|software|product) development|(?:collaborative |applied |contract )?research(?: and development)?|'
+    r'r ?& ?d|consult\w*|engineering(?: services| support)?|services?|solutions?|maintenance|training|support|'
+    r'design|manufacturing|production|integration|logistics|testing)$', re.I)
+
+
+def generic(name, kind='service'):
+    """True for a plain activity (machining, research, consulting), and for a service named in plain words: several
+    words and no token that names something (an inner capital, a digit, an acronym, ® or ™). A product or component
+    line in plain words stays (dry run 01.12.2026: «Marine clutches», «Hermetically sealed relays» are real lines)."""
+    n = (name or '').strip()
+    if ACTIVITY.match(n.lower()):
+        return True
+    if kind != 'service':
+        return False
+    words = re.findall(r"[^\s,;/()]+", n)
+    if len(words) < 2:
+        return False
+    if re.search(r'[\d®™]', n):
+        return False
+    return not any(re.search(r'[A-ZÀ-Þ]', w[1:]) or (i and w[:1].isupper()) for i, w in enumerate(words))
 
 PROMPT = """You read pages from the website of {name} ({country}). List the products, systems, components or
 services that THIS company itself makes or provides. Do not list customers, partners' products or news.
+Do not list general activities or capabilities (machining, research, consulting, engineering support), quality
+documents, certificates, standards or website sections; list a service only when the page gives it its own name.
 
 For every item give a quote copied EXACTLY from the page text (one or two sentences, at most 300 characters)
 that names the item, and the page URL it comes from.
@@ -95,6 +126,10 @@ def verify(items, pages):
             reason = 'product name not inside the quote'
         elif _norm(name) in seen:
             reason = 'duplicate'
+        elif NOT_PRODUCT.search(name):
+            reason = 'not a product: document, certificate or site section'
+        elif generic(name, kind):
+            reason = 'not a product name: plain description or activity'
         if reason:
             rejected.append({**it, 'reason': reason})
             continue
