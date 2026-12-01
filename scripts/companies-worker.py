@@ -5,6 +5,8 @@
 
 One pass, inside --minutes:
 1. new companies from the mentions not settled yet (rules, the free model chain for up to --model unclear names);
+1b. a slice of the large public lists: EDF participants, TED defence awards since 2016, US DoD prime recipients,
+    Prozorro defence awards (EXP-036 lane 2, owner 01.12.2026); new companies are candidates with an award signal;
 2. LEI / Wikidata for companies without a register route (route step, a slice);
 2b. websites for carded companies without one (registers, Wikidata, then a web search, at most 30 a day; EXP-035);
     the ones found are refilled first in step 3, so their products come in the same pass;
@@ -30,6 +32,7 @@ sys.path.insert(0, str(ROOT))
 from collectors.companies import autofill as A  # noqa: E402
 from collectors.companies import contracts as K  # noqa: E402
 from collectors.companies import discovery as X  # noqa: E402
+from collectors.companies import lists as L  # noqa: E402
 from collectors.companies import products as P  # noqa: E402
 from collectors.companies import refresh as F  # noqa: E402
 from collectors.companies import route as Rt  # noqa: E402
@@ -53,6 +56,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--minutes', type=int, default=15)
     ap.add_argument('--contracts', type=int, default=6, help='US / Canadian companies to check for contracts per pass')
+    ap.add_argument('--lists', type=float, default=2.0, help='minutes for the large public lists per pass (0 = off)')
     ap.add_argument('--model', type=int, default=40)
     ap.add_argument('--route', type=int, default=25)
     ap.add_argument('--websites', type=int, default=4, help='companies to look for a website per pass')
@@ -84,6 +88,18 @@ def main():
                 changed = changed or bool(w.get('created'))
         except Exception as e:  # noqa: BLE001
             report['discovery_error'] = type(e).__name__
+        try:  # 1b. large public lists (they write through their own store, so only in write mode)
+            if a.write and a.lists > 0:
+                from collectors.companies.pg_store import PgStore
+                from collectors.companies.sources.http import JsonHttp
+                store = PgStore()  # own connection: it sets its own search_path
+                try:
+                    report['lists'] = L.run(store, JsonHttp(pause=0.3), minutes=min(a.lists, max(0.5, left() * 0.2)))
+                finally:
+                    store.db.close()
+                changed = changed or L.changed(report['lists'])
+        except Exception as e:  # noqa: BLE001
+            report['lists_error'] = type(e).__name__
         try:  # 2. routes
             report['route'] = Rt.run(conn, write=a.write, limit=a.route, minutes=max(1, min(4, left() * 0.25)))['outcomes']
         except Exception as e:  # noqa: BLE001
