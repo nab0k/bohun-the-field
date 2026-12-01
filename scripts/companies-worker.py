@@ -111,6 +111,7 @@ def main():
                 s = A.run(conn, os.environ, limit=len(fill_ids), write=a.write, minutes=max(1, fill_min),
                           log=quiet, only=fill_ids, scheduled=True)
                 report['fill'] = s.get('outcomes')
+                report['due']['fill_taken'] = s.get('chosen')  # 01.12.2026: due but never taken stayed invisible
                 changed = changed or bool((s.get('outcomes') or {}).get('written'))
             if refresh_ids and left() > 8:
                 s = A.run(conn, os.environ, limit=len(refresh_ids), write=a.write, minutes=max(1, left() - 7),
