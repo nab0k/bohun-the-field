@@ -19,7 +19,7 @@ from .normalize import name_norm
 EVENT_DAYS = 14
 SIGNAL_DAYS = 90
 OPEN_REGISTER = {'CZ', 'NO', 'FR', 'FI'}
-TIERS = ['event', 'open_register', 'lei', 'no_route', 'no_country']
+TIERS = ['event', 'open_register', 'lei', 'eu_pic', 'no_route', 'no_country']
 # A name shorter than this, or a single generic word, would match news text by accident.
 MIN_NAME_CHARS = 6
 GENERIC = {'defence', 'defense', 'aerospace', 'systems', 'technologies', 'group', 'industries', 'international',
@@ -107,6 +107,8 @@ def route(c):
     if not country:
         if c.get('lei'):  # 01.12.2026: 378 companies had an LEI but no country and were never filled
             return 'lei', 'no country in the record: LEI known, legal name and country from GLEIF'
+        if c.get('pic'):
+            return 'eu_pic', 'no country in the record: EU participant code known, legal name and country from the EU portal'
         return 'no_country', 'no country in the record: register route unknown'
     if country in OPEN_REGISTER:
         return 'open_register', f'{country}: free national register'
@@ -114,6 +116,8 @@ def route(c):
         return 'open_register', 'PL: KRS confirmed from the known number'
     if c.get('lei'):
         return 'lei', f'{country}: LEI known, legal name from GLEIF'
+    if c.get('pic'):  # owner 01.12.2026 (D-20261201-COMPANY-SOURCES-GROWTH-G2): a PIC validated by the Commission
+        return 'eu_pic', f'{country}: EU participant code (PIC) known, legal name from the EU portal'
     return 'no_route', f'{country}: no free register and no LEI'
 
 
@@ -159,6 +163,7 @@ def _neg_date(d):
 EXPORT_SQL = """select c.id, c.name, c.country,
   exists (select 1 from companies.company_identifier i where i.company_id = c.id and i.scheme = 'LEI') as lei,
   exists (select 1 from companies.company_identifier i where i.company_id = c.id and i.scheme = 'NATIONAL:' || c.country) as national_id,
+  exists (select 1 from companies.company_identifier i where i.company_id = c.id and i.scheme = 'EU_PIC') as pic,
   (select max(s.signal_date)::text from companies.signal s where s.company_id = c.id and s.type in ('grant', 'tender_award')) as last_signal,
   exists (select 1 from companies.profile_claim p where p.company_id = c.id and p.qa_status = 'APPROVED') as has_card
 from companies.company c

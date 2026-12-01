@@ -30,7 +30,7 @@ from .queue import EXPORT_SQL, build
 from .sources import registries as R
 from .sources.website import read_site
 
-ROUTES = ('open_register', 'lei')
+ROUTES = ('open_register', 'lei', 'eu_pic')
 RETRY_DAYS = 30
 # NACE / NAF / PKD divisions of activities that are not defence industry in any reading.
 HOLD_DIVISIONS = {'55': 'lodging', '56': 'food service', '96': 'personal services', '97': 'household employer',
@@ -39,10 +39,12 @@ HOLD_DIVISIONS = {'55': 'lodging', '56': 'food service', '96': 'personal service
 UNIVERSITY = re.compile(r'univerzit|universit|uniwersytet|yliopisto|universitet|universidad|universidade', re.I)
 WHITELIST = 'https://wl-api.mf.gov.pl/api/search/nip/{nip}?date={day}'
 FEED = 'https://bohundefence.com/feed/synthesis-feed.json'
-REG_KIND = {'LEI': 'legal_entity_identifier_reference'}
+REG_KIND = {'LEI': 'legal_entity_identifier_reference', 'EU_PIC': 'eu_programme_record'}
 REG_TITLE = {'FR_SIREN': 'recherche-entreprises (French register)', 'NO_ORGNR': 'Brønnøysund register',
              'FI_YTUNNUS': 'PRH register', 'CZ_ICO': 'ARES (Czech register)', 'PL_KRS': 'KRS (Polish register)',
-             'LEI': 'GLEIF LEI record'}
+             'LEI': 'GLEIF LEI record',
+             'EU_PIC': 'EU Funding & Tenders portal (participant validated by the European Commission)'}
+EDF_PROJECT = re.compile(r'/(\d{6,})/EDF\b')
 
 ATTEMPTS_SQL = """select company_id, max(attempted_at)::date::text as last from companies.card_attempt group by company_id"""
 DETAILS_SQL = """select c.id, c.website,
@@ -133,12 +135,16 @@ def identity(entry, ids, today, opener=urllib.request.urlopen):
         krs = ids.get('KRS') or krs_from_nip(ids.get('NATIONAL:PL'), today, opener)
         if not krs and ids.get('LEI'):
             return R.resolve_lei(name, ids['LEI'], opener)
+        if not krs and ids.get('EU_PIC') and entry.get('projects'):  # 01.12.2026: then the EU participant code
+            return R.resolve_pic(name, ids['EU_PIC'], entry['projects'], opener)
         if not krs:
             return {'decision': 'not_found', 'nearest': [],
                     'reason': 'no KRS number for this NIP in the VAT whitelist (sole trader or not registered in KRS)'}
         return R.resolve(name, 'PL', opener, registered_as=krs)
     if entry['route'] == 'lei' and ids.get('LEI'):
         return R.resolve_lei(name, ids['LEI'], opener)
+    if entry['route'] == 'eu_pic' and ids.get('EU_PIC'):
+        return R.resolve_pic(name, ids['EU_PIC'], entry.get('projects') or [], opener)
     try:
         res = R.resolve(name, country, opener)
     except Exception:  # noqa: BLE001 — one retry after a pause, then an error record
@@ -350,10 +356,11 @@ def run(conn, env, limit=40, countries=None, write=False, today=None, minutes=50
             d = details.get(q['company_id']) or {}
             ids = d.get('ids') or {}
             sig = signals.get(q['company_id'], [])
-            entry = {'id': q['company_id'], 'name': q['name'], 'country': q['country'], 'route': q['route']}
+            entry = {'id': q['company_id'], 'name': q['name'], 'country': q['country'], 'route': q['route'],
+                     'projects': sorted({m.group(1) for s in sig for m in [EDF_PROJECT.search(s.get('url') or '')] if m})}
             ident = identity(entry, ids, today)
             if not entry['country'] and ident.get('decision') == 'matched' and ident.get('country'):
-                entry['country'] = ident['country']  # from GLEIF (01.12.2026: LEI known, country missing)
+                entry['country'] = ident['country']  # from GLEIF or the EU portal (01.12.2026: country missing)
                 if write:
                     conn.execute(COUNTRY_SQL, {'country': entry['country'], 'co': entry['id']})
             website = d.get('website')
