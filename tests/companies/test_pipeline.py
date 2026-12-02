@@ -175,7 +175,7 @@ class TestAdapters(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         c = rows[0]
         self.assertEqual((c["name"], c["country"], c["city"]), ("ТОВ СИНТЕТИЧНИЙ ВИРОБНИК БПЛА", "UA", None))
-        self.assertEqual(store.identifiers_of(c["id"]), [("EDRPOU", "99999999")])
+        self.assertEqual(store.identifiers_of(c["id"]), [("EDRPOU", "41234567")])
         payloads = " ".join(r["payload"] for r in store.query("SELECT payload FROM observation"))
         self.assertNotIn("must not be stored", payloads)
         self.assertNotIn("CANCELLED SUPPLIER", payloads)
