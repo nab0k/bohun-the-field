@@ -1,5 +1,5 @@
 """Large public lists read a little in every worker pass (EXP-036 lane 2, owner 01.12.2026, D-20261201-COMPANY-GROWTH-V1-
-AND-ACTIVITY-L4): EDF participants, TED defence awards since 2016, US DoD prime recipients, Prozorro defence awards.
+AND-ACTIVITY-L4): EDF participants, TED defence awards since 2016, US DoD prime recipients (Prozorro removed 02.12.2026, see below).
 
 The collectors exist since EXP-012 (18.10.2026) but ran twice by hand (2 pages each). Here each one gets a small slice
 per pass under one time budget; its cursor moves only after a good page (pipeline.run_source), three failures in a row
@@ -12,7 +12,7 @@ grant / award signal; the card step decides their level from that signal as for 
 import time
 
 from . import pipeline
-from .sources import edf, prozorro, ted, usaspending
+from .sources import edf, ted, usaspending
 
 
 def _named(adapter, source):
@@ -28,7 +28,8 @@ def _named(adapter, source):
 # ~50 s (one profile read each), hence 10; Prozorro reads up to 5 tender details per record, ~100 s for 30, hence 10.
 SOURCES = (
     ('edf_grants', lambda: edf.Grants(), 10),
-    ('prozorro_awards', lambda: prozorro.Awards(), 10),  # Ukraine first (owner 01.12.2026: at least 1 500 there)
+    # Prozorro is out of the passes (02.12.2026): with the defence-CPV rule 1 tender of 300 qualified and had no winner;
+    # the open feed hides wartime defence procurement, and the old rule stored people and bread suppliers (incident).
     ('ted_awards_2016', lambda: _named(ted.Awards(since='20160101'), 'ted_awards_2016'), 50),
     ('usaspending_recipients_fy2026', lambda: _named(usaspending.Recipients(fy_start='2025-10-01', fy_end='2026-09-30'),
                                                     'usaspending_recipients_fy2026'), 10),
