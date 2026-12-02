@@ -36,11 +36,20 @@ SOURCES = (
 )
 
 
-def run(store, http, minutes=2.0, sources=SOURCES, clock=time.monotonic):
-    """One slice of every list inside `minutes`. Returns {source: stats} (pipeline.run_source shape) and 'skipped'."""
-    start, out = clock(), {}
+def turn(now=None, period=1200):
+    """Which list opens this pass: the passes take turns (01.12.2026: Prozorro, second in line, used the whole budget
+    and TED and the US lists never ran)."""
+    return int((now if now is not None else time.time()) // period)
+
+
+def run(store, http, minutes=2.0, sources=SOURCES, clock=time.monotonic, start=0):
+    """One slice of every list inside `minutes`, beginning with list number `start` (mod their count). Returns
+    {source: stats} (pipeline.run_source shape) and 'skipped'."""
+    k = start % len(sources) if sources else 0
+    sources = tuple(sources[k:]) + tuple(sources[:k])
+    begun, out = clock(), {}
     for name, factory, limit in sources:
-        if clock() - start > minutes * 60:
+        if clock() - begun > minutes * 60:
             out.setdefault('skipped', []).append(name)
             continue
         s = pipeline.run_source(store, factory(), http, limit)

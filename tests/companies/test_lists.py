@@ -38,6 +38,22 @@ class TestLists(unittest.TestCase):
         self.assertTrue(L.changed(out))
         self.assertFalse(L.changed({'b': {'status': 'error'}}))
 
+    def test_lists_take_turns(self):  # 01.12.2026: the second list used the whole budget
+        store = SqliteStore(':memory:')
+        tick = iter([0, 0, 999, 999])
+        srcs = tuple((n, (lambda n=n: Fake(n, [])), 1) for n in ('a', 'b', 'c'))
+        out = L.run(store, None, minutes=1, clock=lambda: next(tick), sources=srcs, start=L.turn(now=2 * 1200))
+        self.assertIn('c', out)
+        self.assertEqual(out['skipped'], ['a', 'b'])
+        self.assertEqual({L.turn(now=t * 1200) % 5 for t in range(5)}, set(range(5)))
+
+    def test_worker_compiles_and_runs_lists_after_cards(self):  # 01.12.2026: a typo here would stop every pass
+        import pathlib
+        src = (pathlib.Path(__file__).resolve().parents[2] / 'scripts' / 'companies-worker.py').read_text()
+        compile(src, 'companies-worker.py', 'exec')
+        self.assertLess(src.index('# 3b. contracts'), src.index('# 3c. large public lists'))
+        self.assertLess(src.index('# 3. cards'), src.index('# 3c. large public lists'))
+
     def test_sources_have_own_cursors(self):
         names = [n for n, _, _ in L.SOURCES]
         self.assertEqual(len(names), len(set(names)))
