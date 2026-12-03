@@ -1,0 +1,51 @@
+name: Company triangulation trial (EXP-036)
+
+# Owner 03.12.2026 G3 «Yes, build and run»: 100 companies without a card and without an official signal, five
+# independent steps (who, website, country, legal entity from the site, products), two tiers. Reads the base, writes
+# nothing. Free models only (no paid Gemini key). The table is a workflow artifact kept 3 days; the log shows counts only (public repository).
+on:
+  workflow_dispatch:
+    inputs:
+      n:
+        description: 'Companies'
+        default: '100'
+      searches:
+        description: 'Search call cap'
+        default: '100'
+  push:
+    branches: [feat/triangulate]
+    paths: [scripts/companies-triangulate-trial.py, .github/workflows/companies-triangulate-trial.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  trial:
+    if: github.repository == 'nab0k/bohun-the-field'
+    runs-on: ubuntu-latest
+    timeout-minutes: 130
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Offline tests first
+        run: python -m unittest discover -s tests/companies -t .
+      - name: Install PostgreSQL driver
+        run: python -m pip install "psycopg[binary]"
+      - name: Trial
+        env:
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
+          JINA_API_KEY: ${{ secrets.JINA_API_KEY }}
+          GEMINI_FREE_API_KEY: ${{ secrets.GEMINI_FREE_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+        run: python scripts/companies-triangulate-trial.py --n "${{ github.event.inputs.n || '100' }}" --searches "${{ github.event.inputs.searches || '100' }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: triangulate-trial
+          path: triangulate-trial.json
+          retention-days: 3
