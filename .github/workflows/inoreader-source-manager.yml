@@ -39,7 +39,7 @@ jobs:
           flags=""
           if [ "$CHECK" = "true" ]; then flags="$flags --check-subscriptions"; fi
           if [ "$APPLY" = "true" ]; then flags="$flags --apply"; fi
-          python collectors/inoreader/inoreader_source_manager.py $flags --only "$ONLY" --max-add 5 --report inoreader-source-report.json
+          python -m collectors.inoreader.inoreader_source_manager $flags --only "$ONLY" --max-add 5 --report inoreader-source-report.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

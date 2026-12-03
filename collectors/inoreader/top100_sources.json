@@ -502,6 +502,26 @@
       "name": "European Union Sanctions Map",
       "url": "https://www.sanctionsmap.eu",
       "group": "Additional sources — completion to 100"
+    },
+    {
+      "name": "Defense Express",
+      "url": "https://defence-ua.com/",
+      "group": "Media / intelligence"
+    },
+    {
+      "name": "Defence Blog",
+      "url": "https://defence-blog.com/",
+      "group": "Media / intelligence"
+    },
+    {
+      "name": "Bihus.Info",
+      "url": "https://bihus.info/",
+      "group": "Media / intelligence"
+    },
+    {
+      "name": "Nashi Groshi",
+      "url": "https://nashigroshi.org/",
+      "group": "Media / intelligence"
     }
   ]
 }
