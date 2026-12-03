@@ -2,16 +2,16 @@ name: UA product link dry run (EXP-036)
 
 # Owner 03.12.2026 «Yes, run trial»: MoD codification news -> items -> maker's own website, with the spider's
 # search chain (Tavily -> Exa -> Jina). Writes nothing to the database. The table is a workflow artifact kept
-# 3 days; the log shows counts only (public repository).
+# 3 days; the log shows counts only (public repository). The card step only reads the base (which brands exist).
 on:
   workflow_dispatch:
     inputs:
       items:
         description: 'How many items to check'
-        default: '30'
+        default: '60'
       searches:
         description: 'Search call cap'
-        default: '90'
+        default: '150'
   push:
     branches: [feat/ua-product-link]
     paths: [scripts/ua-product-link-trial.py, .github/workflows/ua-product-link-trial.yml]
@@ -31,12 +31,15 @@ jobs:
           python-version: '3.12'
       - name: Offline tests first
         run: python -m unittest discover -s tests/companies -t .
+      - name: Install PostgreSQL driver
+        run: python -m pip install "psycopg[binary]"
       - name: Dry run
         env:
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
           TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
           EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
           JINA_API_KEY: ${{ secrets.JINA_API_KEY }}
-        run: python scripts/ua-product-link-trial.py --items "${{ github.event.inputs.items || '30' }}" --searches "${{ github.event.inputs.searches || '90' }}"
+        run: python scripts/ua-product-link-trial.py --items "${{ github.event.inputs.items || '60' }}" --searches "${{ github.event.inputs.searches || '150' }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

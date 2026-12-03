@@ -117,8 +117,25 @@ COMMON_EN = {'the', 'ministry', 'defence', 'defense', 'ukraine', 'ukrainian', 'a
              'creative', 'international', 'attribution', 'ukraine’s', 'mod', 'nato', 'eu', 'usa', 'us', 'uk'}
 
 
+# The codified item stands after the verb of the title: «…: Міноборони кодифікувало БТР «Сова»» -> «Сова»; the words
+# before the colon and the body name other items for comparison (trial 03.12.2026: 364 «items» from 158 news).
+_VERB = re.compile(r'(?:кодифік|кодифіку|допуст|допущ|codif|admit|approv|clear)\w*(.*)$', re.I | re.S)
+
+
+def news_items(title, body):
+    """Names of the item(s) this news is about: the title after the verb; a title without a name gives the body's
+    names only when there are at most 2 (a monthly summary of 175 items gives none)."""
+    m = _VERB.search(title)
+    names = products(m.group(1) if m else title, '')
+    if not names:
+        names = products('', body)
+        names = names if len(names) <= 2 else []
+    return names[:2]
+
+
 def parse(url, raw):
-    """{url, lang, date, title, kind, products} of one news page; products [] when the page has none."""
+    """{url, lang, date, title, kind, products, items} of one news page; products: every name, items: the
+    codified ones."""
     m = re.search(r'<h1[^>]*>(.*?)</h1>', raw, re.S)
     title = text(m.group(1)) if m else ''
     start = m.end() if m else 0
@@ -127,9 +144,19 @@ def parse(url, raw):
     body = re.split(r'©|Creative Commons|Поділитись|Share', text(chunk))[0]
     d = re.search(r'article:published_time"\s+content="(\d{4}-\d{2}-\d{2})', raw)
     names = products(title, body)
+    items = news_items(title, body)
+    m = _VERB.search(title)
     return {'url': url, 'lang': 'en' if '/en/news/' in url else 'uk', 'date': d.group(1) if d else None,
-            'title': title, 'kind': kind_of(title) or (kind_of(body[:600]) if len(names) <= 2 else None),
-            'products': names, 'quote': body[:300]}
+            'title': title, 'kind': kind_of(m.group(1) if m else '') or kind_of(title) or
+            (kind_of(body[:600]) if len(names) <= 2 else None), 'products': names, 'items': items,
+            'aliases': {i: aliases(i, names) for i in items}, 'quote': body[:300]}
+
+
+def aliases(item, names):
+    """Other spellings of the item in the same news: «Десна» -> UAT.DESNA (the maker's site may use only that)."""
+    from ..ua_product_link import variants, _flat
+    keys = {v.split()[-1] for v in variants(item) if v}
+    return [n for n in names if n != item and any(k in _flat(n).split() for k in keys) and len(n) > len(item)]
 
 
 def fetch(url, opener=urllib.request.urlopen):

@@ -267,6 +267,24 @@ def link(item, search, opener=urllib.request.urlopen, max_sites=3, max_makers=2)
     return {'decision': 'not_found', 'maker_named': names[0], 'searches': searches, 'reason': '; '.join(notes)}
 
 
+# A story page (blog, news) of the maker is not a product page: an ordinary word there may be another thing
+# (trial 03.12.2026: «Круки» -> a WIY blog post about its drone «Kruk»).
+_STORY = re.compile(r'/(?:blog|news|novyny|novini|novosti|article|articles|stati|statti|press|media|post|posts)(?:/|$)', re.I)
+
+
+def named(item, page_url, text):
+    """A quote of the page naming the item or one of its spellings in the same news (Десна / UAT.DESNA); an
+    ordinary word counts only on a page that is not a story."""
+    story = bool(_STORY.search(urllib.parse.urlsplit(page_url).path))
+    for n in [item['name'], *item.get('aliases', [])]:
+        if story and not distinctive(n):
+            continue
+        q = match(n, item.get('kind'), text)
+        if q:
+            return q
+    return None
+
+
 def _check(item, sites, opener, max_sites, maker):
     if not sites:
         return {'decision': 'not_found', 'reason': 'no own site in the answer'}
@@ -285,7 +303,7 @@ def _check(item, sites, opener, max_sites, maker):
             continue
         for page_url, raw in pages:
             text = to_text(raw)
-            quote = match(item['name'], item.get('kind'), text)
+            quote = named(item, page_url, text)
             if quote and ukrainian(page_url, text):
                 return {'decision': 'linked', 'company': site_name(pages[0][1], pages[0][0]), 'website': home(page_url),
                         'page': page_url, 'quote': quote}

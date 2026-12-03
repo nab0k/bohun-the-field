@@ -34,8 +34,14 @@ def _independent(c):
 def _strength(claims, entity_resolved):
     """verified / supported for a set of claims that support one level."""
     groups = {c.get('group') or id(c) for c in claims if _independent(c)}
-    if any(c.get('source') == 'government' for c in claims) and any(c.get('named', True) for c in claims):
+    # linked_by='self': the government names the item, only the company's own site ties it to the company
+    # (Ukrainian codification, D-20261203-UA-PRODUCT-LINK) -> at most supported
+    if any(c.get('source') == 'government' and c.get('linked_by') != 'self' for c in claims) and \
+            any(c.get('named', True) for c in claims):
         return 'verified'
+    if all(c.get('linked_by') == 'self' for c in claims if c.get('source') == 'government') and \
+            any(c.get('linked_by') == 'self' for c in claims):
+        return 'supported'
     named = any(c.get('named') for c in claims)
     if not named:
         return 'supported'

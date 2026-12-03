@@ -106,6 +106,23 @@ class UaProductLink(unittest.TestCase):
         pages = {BLOG: '<title>borg.expert</title><p>НРК Varkhan, Україна</p>'}
         got = L.link({'name': 'Varkhan', 'kind': 'ugv'}, lambda q: [{'url': BLOG}], opener_for(pages))
         assert got['decision'] == 'not_found'
+    def test_codified_item_is_after_the_verb_of_the_title(self):
+        self.assertEqual(M.news_items('Витягне «Козака» і «Гюрзу»: Міноборони кодифікувало евакотягач INGUAR-4', ''),
+                         ['INGUAR-4'])
+        body = '«Тінь», «Тур», «Мамба», «Палій» та інші'
+        self.assertEqual(M.news_items('У травні Міноборони допустило до експлуатації 175 зразків ОВТ', body), [])
+        r = M.parse('https://mod.gov.ua/news/x', '<h1>Міноборони кодифікувало бронеавтомобіль «Десна»</h1>'
+                    '<p>Бронеавтомобіль UAT.DESNA, як і «Гюрза-2»</p><h3>Теги</h3>')
+        self.assertEqual(r['items'], ['Десна'])
+        self.assertEqual(r['aliases'], {'Десна': ['UAT.DESNA']})
+
+    def test_story_page_does_not_confirm_an_ordinary_word(self):
+        item = {'name': 'Круки', 'kind': 'uas'}
+        text = 'Дрон Крук від WIY, Україна'
+        self.assertIsNone(L.named(item, 'https://wiydrones.com/blog/kruk', text))
+        self.assertTrue(L.named(item, 'https://wiydrones.com/products/kruk', text))
+        self.assertTrue(L.named({'name': 'Десна', 'kind': None, 'aliases': ['UAT.DESNA']},
+                                'https://ukrarmo.tech/news/desna', 'UAT.DESNA armoured vehicle'))
 
 
 if __name__ == '__main__':
