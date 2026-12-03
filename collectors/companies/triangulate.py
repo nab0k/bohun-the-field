@@ -55,7 +55,7 @@ LEGAL_FORM = (r'GmbH(?: & Co\.? KG)?|AG|KG|SE|S\.p\.A\.|SpA|S\.r\.l\.|Srl|s\.\s?
               r'N\.V\.|SAS|SARL|ApS|A/S|Ltée|ULC')
 _LEGAL_NAME = re.compile(r'((?:[A-ZÄÖÜÅÉČŘŠŽŁ0-9][\w&.\'’\-]*\s){1,6}(?:' + LEGAL_FORM + r'))(?![\w])')
 NUMBERS = (
-    ('PL_KRS', r'\bKRS[^0-9]{0,12}(\d{10})\b'),
+    ('PL_KRS', r'\bKRS[^0-9]{0,12}(00\d{8})\b'),  # KRS numbers start with zeros; a NIP after «KRS:» is not one
     ('PL_NIP', r'\bNIP[^0-9]{0,8}(\d{3}-?\d{3}-?\d{2}-?\d{2})\b'),
     ('CZ_ICO', r'\bIČO?\b[^0-9]{0,8}(\d{8})\b'),
     ('SE_ORGNR', r'\b(?:org(?:anisations)?\.?\s?(?:nr|nummer)|corporate (?:id|identity number)|reg\.? no)[^0-9]{0,10}(\d{6}-\d{4})\b'),
@@ -131,23 +131,50 @@ def site_names_company(name, text):
 def legal_entity(text, name=''):
     """{'legal_name', 'numbers': {scheme: value}} from legal / contact page text. The legal name must share a word
     with the company's name (a page names suppliers, parents, hosting firms too)."""
-    words = set(name_words(name))
-    names = []
+    every = W.core(name).split()
+    need = max(1, -(-len([w for w in every if len(w) >= 3]) // 2))
+    names, other = [], []
     for m in _LEGAL_NAME.finditer(text):
         parts = re.sub(r'\s+', ' ', m.group(1)).strip(' ,.').split(' ')
-        # the shortest tail that carries the company's words: «TK Tech TK Tech AB» (title + text) -> «TK Tech AB»
-        tails = [' '.join(parts[i:]) for i in range(len(parts) - 2, -1, -1)]
-        every = set(W.core(name).split())
-        cand = next((t for t in tails if every and every <= set(W.core(t).split())), None) or \
-            next((t for t in tails if not words or words & set(W.core(t).split())), None)
-        if cand and cand not in names:
-            names.append(cand)
+        # the shortest tail that starts with a word of the company's name: «TK Tech TK Tech AB» -> «TK Tech AB»;
+        # «Systems GmbH», «Čáslav s.r.o» (cut names, trial 03.12.2026) do not start so or carry too few words
+        group = None
+        for i in range(len(parts) - 2, -1, -1):
+            tail = ' '.join(parts[i:])
+            tw = W.core(tail).split()
+            if not tw or tw[0] not in every:
+                continue
+            if not every or set(every) <= set(tw) and _form(tail) in (_form(name), None):
+                if tail not in names:
+                    names.append(tail)
+                group = None
+                break
+            if group is None and len({w for w in tw if len(w) >= 3} & set(every)) >= need:
+                group = tail  # another entity of the group: parent, sister company («Terma A/S»)
+        if group and group not in other:
+            other.append(group)
     nums = {}
     for scheme, rx in NUMBERS:
         m = re.search(rx, text, re.I)
         if m and scheme not in nums:
             nums[scheme] = re.sub(r'\s', '', m.group(1))
-    return {'legal_name': min(names, key=len) if names else None, 'numbers': nums}
+    if nums.get('PL_KRS') and nums.get('PL_NIP') and digits_of(nums['PL_KRS']) == digits_of(nums['PL_NIP']):
+        nums.pop('PL_KRS')
+    return {'legal_name': min(names, key=len) if names else None, 'numbers': nums,
+            'other_entity': None if names else (min(other, key=len) if other else None)}
+
+
+def digits_of(v):
+    return re.sub(r'\D', '', v or '')
+
+
+_FORM_END = re.compile(r'(?:' + LEGAL_FORM + r')\.?$')
+
+
+def _form(name):
+    """Legal form at the end of a name, normalised: 'Advenica Oy' -> 'oy', 'Advenica AB' -> 'ab', none -> None."""
+    m = _FORM_END.search((name or '').strip())
+    return re.sub(r'[\s.]', '', m.group(0)).lower() if m else None
 
 
 def country_words(text):
@@ -278,10 +305,21 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
         if li:
             sources.append('linkedin (search result)')
     row.update(website=site, website_via=via)
+    # a listing on someone else's page (government site, media, register) is an independent source; a «membership»
+    # signal that points at the company's own pages is not (trial 03.12.2026: 26 of 100 such)
+    for s in signals:
+        h = host(s.get('url'))
+        if s.get('type') not in ('association', 'exhibition') or not h or body_of(s.get('url')):
+            continue
+        if (site and (h == host(site) or h.endswith('.' + host(site)) or host(site).endswith('.' + h))) or \
+                looks_like(c['name'], s['url']):
+            continue
+        sources.append(f'page:{h}')
 
     # 4. legal entity from the site's legal pages
     legal = legal_entity(page.get('text', ''), c['name']) if site else {'legal_name': None, 'numbers': {}}
     row['legal_name'], row['register_numbers'] = legal['legal_name'], legal['numbers']
+    row['other_entity'] = legal.get('other_entity')
     if site:
         votes.append(('domain', TLD.get(host(site).rsplit('.', 1)[-1])))
         votes.append(('legal page', country_words(page.get('text', ''))))

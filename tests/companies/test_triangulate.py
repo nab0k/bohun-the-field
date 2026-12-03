@@ -84,6 +84,28 @@ class Triangulate(unittest.TestCase):
         self.assertEqual((row['tier'], row['level']), ('brand_profile', 'L1 candidate'))
         self.assertNotIn('Svensson', str(row))
         self.assertNotIn('@', str(row))
+    def test_cut_or_group_legal_names_are_not_the_company(self):
+        self.assertIsNone(T.legal_entity('we build aviation Systems GmbH, Wien', 'RO-RA Aviation Systems GmbH')['legal_name'])
+        self.assertIsNone(T.legal_entity('Servis Čáslav s.r.o', 'TRUCK SERVIS Čáslav s.r.o.')['legal_name'])
+        got = T.legal_entity('© Terma A/S. All rights reserved', 'Terma Technologies GmbH')
+        self.assertEqual((got['legal_name'], got['other_entity']), (None, 'Terma A/S'))
+        got = T.legal_entity('Advenica AB, Malmö', 'Advenica Oy')
+        self.assertEqual((got['legal_name'], got['other_entity']), (None, 'Advenica AB'))
+
+    def test_krs_is_not_a_nip(self):
+        got = T.legal_entity('ZURAD Sp. z o.o., KRS: 7591615138, NIP: 7591615138', 'Zurad Sp. z o.o.')
+        self.assertNotIn('PL_KRS', got['numbers'])
+        self.assertEqual(T.legal_entity('KRS 0000657652', 'X')['numbers'], {'PL_KRS': '0000657652'})
+
+    def test_third_party_page_counts_own_page_does_not(self):
+        pages = {'https://www.allsat.cz/': '<p>ALLSAT s.r.o. satellite systems</p>'}
+        c = {'id': 'co_2', 'name': 'ALLSAT s.r.o.', 'country': 'CZ', 'website': 'https://www.allsat.cz/', 'ids': {}}
+        own = [{'type': 'association', 'url': 'https://www.allsat.cz/kontakty/'}]
+        gov = own + [{'type': 'association', 'url': 'https://www.evi.gv.at/f/285196g'}]
+        kw = dict(opener=opener_for(pages), register=lambda *a: {'decision': 'not_checked'}, budget={'left': 0})
+        self.assertEqual(T.examine(c, own, 0, **kw)['missing'], ['independent source'])
+        row = T.examine(c, gov, 0, **kw)
+        self.assertEqual((row['tier'], row['sources']), ('brand_profile', ['page:evi.gv.at']))
 
 
 if __name__ == '__main__':

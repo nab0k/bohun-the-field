@@ -98,6 +98,8 @@ def main():
         'legal_name_with_site': sum(1 for r in with_site if r.get('legal_name') or r.get('register_numbers')),
         'register_matched': sum(1 for r in rows if (r.get('register') or {}).get('decision') == 'matched'),
         'country_found': sum(1 for r in rows if r.get('country')),
+        'other_entity_named': sum(1 for r in rows if r.get('other_entity')),
+        'third_party_page_source': sum(1 for r in rows if any(x.startswith('page:') for x in r.get('sources') or [])),
         'ac1_profiles_ge_40': count('tier', 'brand_profile') + count('tier', 'full_card') >= 40,
         'ac2_legal_ge_25_of_50': sum(1 for r in with_site if r.get('legal_name') or r.get('register_numbers')) >= 25,
         'ac4_no_email': '@' not in json.dumps(rows),

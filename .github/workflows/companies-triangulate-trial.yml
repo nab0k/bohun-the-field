@@ -14,7 +14,7 @@ on:
         default: '100'
   push:
     branches: [feat/triangulate]
-    paths: [scripts/companies-triangulate-trial.py, .github/workflows/companies-triangulate-trial.yml]
+    paths: [scripts/companies-triangulate-trial.py, .github/workflows/companies-triangulate-trial.yml, collectors/companies/triangulate.py]
 
 permissions:
   contents: read
