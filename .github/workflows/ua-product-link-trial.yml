@@ -1,0 +1,45 @@
+name: UA product link dry run (EXP-036)
+
+# Owner 03.12.2026 «Yes, run trial»: MoD codification news -> items -> maker's own website, with the spider's
+# search chain (Tavily -> Exa -> Jina). Writes nothing to the database. The table is a workflow artifact kept
+# 3 days; the log shows counts only (public repository).
+on:
+  workflow_dispatch:
+    inputs:
+      items:
+        description: 'How many items to check'
+        default: '30'
+      searches:
+        description: 'Search call cap'
+        default: '90'
+  push:
+    branches: [feat/ua-product-link]
+    paths: [scripts/ua-product-link-trial.py, .github/workflows/ua-product-link-trial.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  trial:
+    if: github.repository == 'nab0k/bohun-the-field'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Offline tests first
+        run: python -m unittest discover -s tests/companies -t .
+      - name: Dry run
+        env:
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
+          JINA_API_KEY: ${{ secrets.JINA_API_KEY }}
+        run: python scripts/ua-product-link-trial.py --items "${{ github.event.inputs.items || '30' }}" --searches "${{ github.event.inputs.searches || '90' }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ua-product-link-trial
+          path: ua-product-link-trial.json
+          retention-days: 3
