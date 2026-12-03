@@ -1,0 +1,54 @@
+name: Python code scan (one-off report)
+
+# Owner 03.12.2026 «ок, давай»: one-off check of the whole FIELD Python code with ruff (errors: undefined names,
+# unused imports, syntax, likely bugs) and bandit (security, medium and high). Report only, nothing is changed;
+# the reports are a workflow artifact kept 7 days, the log shows counts by rule.
+on:
+  push:
+    branches: [chore/code-scan]
+    paths: [.github/workflows/code-scan.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    if: github.repository == 'nab0k/bohun-the-field'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the checkers
+        run: python -m pip install "ruff==0.8.6" "bandit==1.8.0"
+      - name: ruff (E9 syntax, F pyflakes, B bugbear)
+        run: |
+          ruff check . --select E9,F,B --output-format json --exit-zero > ruff.json
+          python - <<'PY'
+          import json, collections
+          d = json.load(open('ruff.json'))
+          c = collections.Counter(x['code'] for x in d)
+          print('ruff findings', len(d), 'files', len({x['filename'] for x in d}))
+          for k, v in c.most_common(): print(k, v)
+          PY
+      - name: bandit (medium and high)
+        run: |
+          bandit -r . -x ./tests,./.venv -ll -f json -o bandit.json --exit-zero || true
+          python - <<'PY'
+          import json, collections
+          d = json.load(open('bandit.json'))['results']
+          c = collections.Counter((x['test_id'], x['issue_severity']) for x in d)
+          print('bandit findings', len(d))
+          for k, v in c.most_common(): print(k, v)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: code-scan
+          path: |
+            ruff.json
+            bandit.json
+          retention-days: 7
