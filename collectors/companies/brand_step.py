@@ -29,7 +29,7 @@ where c.excluded_reason is null
   and c.id not in ({CARDED})
   and exists (select 1 from companies.signal s where s.company_id = c.id and s.type in ('association', 'exhibition'))
   {{recent}}
-order by (select max(m.id) from companies.mention_link m where m.company_id = c.id) desc nulls last, md5(c.id)
+order by (select max(m.created_at) from companies.mention_link m where m.company_id = c.id) desc nulls last, md5(c.id)
 limit %(limit)s"""
 SIGNALS_SQL = """select company_id, type, layer, url from companies.signal where company_id = any(%(ids)s) order by id"""
 IDS_SQL = """select company_id, jsonb_object_agg(scheme, value) as ids from companies.company_identifier
