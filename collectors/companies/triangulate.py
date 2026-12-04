@@ -281,6 +281,9 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
     row['defence_body'] = bodies[0] if bodies else None
     votes = [('association', DEFENCE_BODIES[b]) for b in bodies[:1] if DEFENCE_BODIES.get(b)]
     sources = [f'association:{b}' for b in bodies]
+    # the pages behind the sources (brand profile claims cite them): association pages, third-party pages, LinkedIn
+    evidence = [{'label': f'association:{body_of(s.get("url"))}', 'url': s['url']} for s in signals
+                if s.get('type') in ('association', 'exhibition') and body_of(s.get('url'))]
     sources += sorted({s['type'] for s in signals if s.get('type') not in ('association', 'exhibition', 'legacy_assessment')})
     if mentions:
         sources.append('news')
@@ -325,6 +328,7 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
         li = linkedin_hit(c['name'], results)
         if li:
             sources.append('linkedin (search result)')
+            evidence.append({'label': 'linkedin (search result)', 'url': li})
     row.update(website=site, website_via=via)
     # a listing on someone else's page (government site, media, register) is an independent source; a «membership»
     # signal that points at the company's own pages is not (trial 03.12.2026: 26 of 100 such)
@@ -339,6 +343,7 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
         if not site and not third_party(s['url']):
             continue
         sources.append(f'page:{h}')
+        evidence.append({'label': f'page:{h}', 'url': s['url']})
 
     # 4. legal entity from the site's legal pages
     legal = legal_entity(page.get('text', ''), c['name']) if site else {'legal_name': None, 'numbers': {}}
@@ -362,9 +367,11 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
             kept = products({**c, 'country': row['country']}, site) or []
         except Exception as e:  # noqa: BLE001
             row['steps']['products'] = type(e).__name__
-    row['products'] = [{'name': p['name'], 'kind': p['kind'], 'specialized': p['specialized'], 'url': p['url']}
-                       for p in kept][:8]
+    row['products'] = [{'name': p['name'], 'kind': p['kind'], 'specialized': p['specialized'], 'url': p['url'],
+                        'quote': p.get('quote')} for p in kept][:8]
     row['sources'] = sources
+    seen = set()
+    row['evidence'] = [e for e in evidence if str(e['url']).startswith('https://') and not (e['url'] in seen or seen.add(e['url']))]
     got = gate({**c, 'country': row['country'], 'website': site}, ident, kept) if gate and \
         ident.get('decision') == 'matched' else None
     row['gate'], row['card_level'] = (got.get('gate'), got.get('level')) if isinstance(got, dict) else (got, None)

@@ -69,7 +69,12 @@ join cl on cl.company_id=c->>'company_id' and cl.claim_ref=c->>'ref'
 join src on src.company_id=cl.company_id and src.source_ref in (select jsonb_array_elements_text(c->'srcs'))
 on conflict do nothing"""
 CHECK_SQL = """select (select count(*) from companies.profile_claim where company_id=%(co)s and review_note=%(note)s) as claims,
-  (select count(*) from companies.profile_claim where company_id=%(co)s and qa_status='APPROVED' and review_note<>%(note)s) as other"""
+  (select count(*) from companies.profile_claim where company_id=%(co)s and qa_status='APPROVED' and review_note<>%(note)s
+   and claim_ref not like 'b4p:%%') as other"""
+# a full card replaces the brand profile of the triangulation step (brand_step.py, EXP-036 DESIGN v4)
+BRAND_GONE_SQL = """update companies.profile_claim set qa_status = 'REJECTED', updated_at = now(),
+  review_note = review_note || ' | replaced by the full card of ' || %(day)s
+where company_id = %(co)s and qa_status = 'APPROVED' and claim_ref like 'b4p:%%'"""
 # The same legal entity may sit under two catalogue records (e.g. "FORCIT" and "Oy Forcit Ab"): one card only.
 SAME_ENTITY_SQL = """select company_id from companies.profile_claim where claim_ref = 'b4:regno' and qa_status = 'APPROVED'
   and claim_value = %(v)s::jsonb and company_id <> %(co)s limit 1"""
@@ -404,6 +409,7 @@ def run(conn, env, limit=40, countries=None, write=False, today=None, minutes=50
                             outcome, reason = 'skipped', 'approved claims already present'
                         else:
                             conn.execute(WRITE_SQL, {'j': json.dumps(data, ensure_ascii=False), 'day': today.isoformat(), 'note': note})
+                            conn.execute(BRAND_GONE_SQL, {'co': c['company_id'], 'day': today.isoformat()})
                             got = conn.execute(CHECK_SQL, {'co': c['company_id'], 'note': note}).fetchone()['claims']
                             if got != len(data['claims']):
                                 raise RuntimeError(f"{c['company_id']}: {got} claims stored, {len(data['claims'])} expected")
