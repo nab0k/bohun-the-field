@@ -1,0 +1,135 @@
+"""Two-tier card by triangulation (EXP-036 DESIGN v3): offline tests."""
+import io
+import unittest
+
+from collectors.companies import triangulate as T
+
+SOFF = ('<html><body><h1>TK Tech AB</h1><p>Land Sverige</p><a href="https://www.facebook.com/soff">fb</a>'
+        '<a href="https://www.tk-tech.se/">www.tk-tech.se/</a></body></html>')
+AIAD = '<a href="https://www.confindustria.it/home">C</a><a href="http://www.fabaris.it/">x</a>'
+SITE = ('<html><head><title>TK Tech</title></head><body><p>TK Tech AB designs military radio masts for the armed '
+        'forces.</p><a href="/kontakt">Kontakt</a></body></html>')
+KONTAKT = '<p>TK Tech AB, Org.nr 556677-8899, Box 1, Sverige. Kontakta Anna Svensson, anna@tk-tech.se</p>'
+
+
+class Resp(io.BytesIO):
+    def __init__(self, body, url):
+        super().__init__(body.encode())
+        self.url, self.headers = url, {'Content-Type': 'text/html'}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def opener_for(pages):
+    def opener(req, timeout=None):
+        url = req.full_url if hasattr(req, 'full_url') else req
+        if url.endswith('/robots.txt'):
+            raise OSError('no robots')
+        if url not in pages:
+            raise OSError('not found ' + url)
+        return Resp(pages[url], url)
+    return opener
+
+
+class Triangulate(unittest.TestCase):
+    def test_member_site_from_association_page(self):
+        self.assertEqual(T.member_site('TK Tech AB', SOFF, 'https://soff.se/medlem/tk-tech-ab/'), 'https://www.tk-tech.se/')
+        self.assertIsNone(T.member_site('INTECH MICROWAVES S.r.l.', AIAD, 'https://aiad.it/x/'))
+
+    def test_legal_entity_name_and_numbers(self):
+        got = T.legal_entity('Impressum: Hensoldt Sensors GmbH, Amtsgericht München HRB 205706. USt-IdNr.: DE 289 486 735. '
+                             'Hosting: Strato AG', 'Hensoldt Sensors GmbH')
+        self.assertEqual(got['legal_name'], 'Hensoldt Sensors GmbH')
+        self.assertEqual(got['numbers'], {'DE_HR': 'HRB205706', 'VAT': 'DE289486735'})
+        self.assertEqual(T.legal_entity('IČO: 27082440, Praha', 'X')['numbers'], {'CZ_ICO': '27082440'})
+
+    def test_country_needs_two_agreeing_votes_unless_in_the_base(self):
+        self.assertEqual(T.country('FR', [('association', 'CA')]), ('FR', 'base'))
+        self.assertEqual(T.country(None, [('association', 'SE'), ('domain', 'SE')])[0], 'SE')
+        self.assertIsNone(T.country(None, [('association', 'CA')])[0])
+        self.assertIsNone(T.country(None, [('association', 'CA'), ('legal page', 'US')])[0])
+
+    def test_linkedin_only_from_a_search_result_title(self):
+        res = [{'url': 'https://www.linkedin.com/company/tk-tech-ab', 'title': 'TK Tech AB | LinkedIn'},
+               {'url': 'https://www.linkedin.com/in/someone', 'title': 'TK Tech AB engineer'}]
+        self.assertEqual(T.linkedin_hit('TK Tech AB', res), 'https://www.linkedin.com/company/tk-tech-ab')
+        self.assertIsNone(T.linkedin_hit('TK Tech AB', res[1:]))
+
+    def test_tiers_and_level(self):
+        base = {'website': 'https://x.se/', 'country': 'SE', 'sources': ['association:soff.se'], 'defence_body': 'soff.se'}
+        mil = [{'name': 'M1', 'kind': 'product', 'specialized': True}]
+        self.assertEqual(T.tier({**base, 'products': mil}), ('brand_profile', 'L1 candidate', []))
+        self.assertEqual(T.tier({**base, 'products': []})[1], 'L0 (membership only)')
+        self.assertEqual(T.tier({**base, 'country': None})[0::2], ('missing', ['country']))
+        full = {**base, 'products': mil, 'register': {'decision': 'matched'}, 'gate': 'pass', 'card_level': 'L1'}
+        self.assertEqual(T.tier(full)[0], 'full_card')
+
+    def test_examine_whole_company_without_people(self):
+        pages = {'https://soff.se/medlem/tk-tech-ab/': SOFF, 'https://www.tk-tech.se/': SITE,
+                 'https://www.tk-tech.se/kontakt': KONTAKT}
+        c = {'id': 'co_1', 'name': 'TK Tech AB', 'country': None, 'website': None, 'ids': {}}
+        sig = [{'type': 'association', 'layer': 'D', 'url': 'https://soff.se/medlem/tk-tech-ab/'}]
+        row = T.examine(c, sig, 0, search=lambda q: 1 / 0, opener=opener_for(pages),
+                        products=lambda co, site: [{'name': 'TK mast', 'kind': 'product', 'specialized': True,
+                                                    'url': site}],
+                        register=lambda n, legal, cc: {'decision': 'not_checked'}, budget={'left': 0})
+        self.assertEqual((row['website'], row['website_via']), ('https://www.tk-tech.se/', 'association page'))
+        self.assertEqual(row['country'], 'SE')
+        self.assertEqual(row['legal_name'], 'TK Tech AB')
+        self.assertEqual(row['register_numbers'], {'SE_ORGNR': '556677-8899'})
+        self.assertEqual((row['tier'], row['level']), ('brand_profile', 'L1 candidate'))
+        self.assertNotIn('Svensson', str(row))
+        self.assertNotIn('@', str(row))
+    def test_cut_or_group_legal_names_are_not_the_company(self):
+        self.assertIsNone(T.legal_entity('we build aviation Systems GmbH, Wien', 'RO-RA Aviation Systems GmbH')['legal_name'])
+        self.assertIsNone(T.legal_entity('Servis Čáslav s.r.o', 'TRUCK SERVIS Čáslav s.r.o.')['legal_name'])
+        got = T.legal_entity('© Terma A/S. All rights reserved', 'Terma Technologies GmbH')
+        self.assertEqual((got['legal_name'], got['other_entity']), (None, 'Terma A/S'))
+        got = T.legal_entity('Advenica AB, Malmö', 'Advenica Oy')
+        self.assertEqual((got['legal_name'], got['other_entity']), (None, 'Advenica AB'))
+
+    def test_krs_is_not_a_nip(self):
+        got = T.legal_entity('ZURAD Sp. z o.o., KRS: 7591615138, NIP: 7591615138', 'Zurad Sp. z o.o.')
+        self.assertNotIn('PL_KRS', got['numbers'])
+        self.assertEqual(T.legal_entity('KRS 0000657652', 'X')['numbers'], {'PL_KRS': '0000657652'})
+
+    def test_third_party_page_counts_own_page_does_not(self):
+        pages = {'https://www.allsat.cz/': '<p>ALLSAT s.r.o. satellite systems</p>'}
+        c = {'id': 'co_2', 'name': 'ALLSAT s.r.o.', 'country': 'CZ', 'website': 'https://www.allsat.cz/', 'ids': {}}
+        own = [{'type': 'association', 'url': 'https://www.allsat.cz/kontakty/'}]
+        gov = own + [{'type': 'association', 'url': 'https://www.evi.gv.at/f/285196g'}]
+        kw = dict(opener=opener_for(pages), register=lambda *a: {'decision': 'not_checked'}, budget={'left': 0})
+        self.assertEqual(T.examine(c, own, 0, **kw)['missing'], ['independent source'])
+        row = T.examine(c, gov, 0, **kw)
+        self.assertEqual((row['tier'], row['sources']), ('brand_profile', ['page:evi.gv.at']))
+
+    def test_name_without_legal_form_takes_the_form_of_its_legal_page(self):
+        self.assertEqual(T.legal_entity('FERONYL s.r.o., IČO 12345678', 'FERONYL')['legal_name'], 'FERONYL s.r.o')
+
+    def test_common_words_do_not_tie_a_site_to_the_company(self):
+        self.assertFalse(T.looks_like('Fabaris Systems', 'https://www.systems-tech.com/'))
+        self.assertFalse(T.site_names_company('Fabaris Systems', 'Welcome to Fabaris, a bakery'))
+        self.assertTrue(T.site_names_company('Fabaris Systems', 'Fabaris Systems builds radars'))
+        self.assertFalse(T.site_names_company('Defence Tech Ltd', 'We are a defence and tech blog'))
+
+    def test_l0_card_is_not_a_full_card(self):
+        base = {'website': 'https://x.se/', 'country': 'SE', 'sources': ['association:soff.se'],
+                'defence_body': 'soff.se', 'register': {'decision': 'matched'}, 'gate': 'pass'}
+        self.assertEqual(T.tier({**base, 'card_level': 'L0'})[0], 'brand_profile')
+        self.assertEqual(T.tier({**base, 'card_level': 'L2'})[0], 'full_card')
+
+    def test_without_a_site_only_a_known_third_party_page_counts(self):
+        c = {'id': 'co_3', 'name': 'Zeta Optics', 'country': 'CZ', 'website': None, 'ids': {}}
+        kw = dict(opener=opener_for({}), register=lambda *a: {'decision': 'not_checked'})
+        other = [{'type': 'association', 'url': 'https://www.zo-group.eu/about'}]
+        self.assertEqual(T.examine(c, other, 0, **kw)['sources'], [])
+        media = [{'type': 'exhibition', 'url': 'https://www.armyrecognition.com/zeta'}]
+        self.assertEqual(T.examine(c, media, 0, **kw)['sources'], ['page:armyrecognition.com'])
+
+
+if __name__ == '__main__':
+    unittest.main()
