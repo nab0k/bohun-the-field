@@ -2,7 +2,7 @@ name: Company triangulation trial (EXP-036)
 
 # Owner 03.12.2026 G3 «Yes, build and run»: 100 companies without a card and without an official signal, five
 # independent steps (who, website, country, legal entity from the site, products), two tiers. Reads the base, writes
-# nothing. Free models only (no paid Gemini key). The table is a workflow artifact kept 3 days; the log shows counts only (public repository).
+# nothing. Manual start only (trials on the branch ran on push, 03-04.12.2026). Free models only (no paid Gemini key). The table is a workflow artifact kept 3 days; the log shows counts only (public repository).
 on:
   workflow_dispatch:
     inputs:
@@ -12,9 +12,6 @@ on:
       searches:
         description: 'Search call cap'
         default: '100'
-  push:
-    branches: [feat/triangulate]
-    paths: [scripts/companies-triangulate-trial.py, .github/workflows/companies-triangulate-trial.yml, collectors/companies/triangulate.py]
 
 permissions:
   contents: read
