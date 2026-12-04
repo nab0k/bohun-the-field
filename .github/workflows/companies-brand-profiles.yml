@@ -15,7 +15,7 @@ on:
         default: false
   push:
     branches: [feat/brand-profiles]
-    paths: [scripts/companies-brand-profiles.py, .github/workflows/companies-brand-profiles.yml, collectors/companies/brand_step.py]
+    paths: [scripts/companies-brand-profiles.py, .github/workflows/companies-brand-profiles.yml, collectors/companies/brand_step.py, collectors/companies/triangulate.py]
 
 permissions:
   contents: read
