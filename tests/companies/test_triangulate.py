@@ -65,7 +65,7 @@ class Triangulate(unittest.TestCase):
         self.assertEqual(T.tier({**base, 'products': mil}), ('brand_profile', 'L1 candidate', []))
         self.assertEqual(T.tier({**base, 'products': []})[1], 'L0 (membership only)')
         self.assertEqual(T.tier({**base, 'country': None})[0::2], ('missing', ['country']))
-        full = {**base, 'products': mil, 'register': {'decision': 'matched'}, 'gate': 'pass'}
+        full = {**base, 'products': mil, 'register': {'decision': 'matched'}, 'gate': 'pass', 'card_level': 'L1'}
         self.assertEqual(T.tier(full)[0], 'full_card')
 
     def test_examine_whole_company_without_people(self):
@@ -106,6 +106,29 @@ class Triangulate(unittest.TestCase):
         self.assertEqual(T.examine(c, own, 0, **kw)['missing'], ['independent source'])
         row = T.examine(c, gov, 0, **kw)
         self.assertEqual((row['tier'], row['sources']), ('brand_profile', ['page:evi.gv.at']))
+
+    def test_name_without_legal_form_takes_the_form_of_its_legal_page(self):
+        self.assertEqual(T.legal_entity('FERONYL s.r.o., IČO 12345678', 'FERONYL')['legal_name'], 'FERONYL s.r.o')
+
+    def test_common_words_do_not_tie_a_site_to_the_company(self):
+        self.assertFalse(T.looks_like('Fabaris Systems', 'https://www.systems-tech.com/'))
+        self.assertFalse(T.site_names_company('Fabaris Systems', 'Welcome to Fabaris, a bakery'))
+        self.assertTrue(T.site_names_company('Fabaris Systems', 'Fabaris Systems builds radars'))
+        self.assertFalse(T.site_names_company('Defence Tech Ltd', 'We are a defence and tech blog'))
+
+    def test_l0_card_is_not_a_full_card(self):
+        base = {'website': 'https://x.se/', 'country': 'SE', 'sources': ['association:soff.se'],
+                'defence_body': 'soff.se', 'register': {'decision': 'matched'}, 'gate': 'pass'}
+        self.assertEqual(T.tier({**base, 'card_level': 'L0'})[0], 'brand_profile')
+        self.assertEqual(T.tier({**base, 'card_level': 'L2'})[0], 'full_card')
+
+    def test_without_a_site_only_a_known_third_party_page_counts(self):
+        c = {'id': 'co_3', 'name': 'Zeta Optics', 'country': 'CZ', 'website': None, 'ids': {}}
+        kw = dict(opener=opener_for({}), register=lambda *a: {'decision': 'not_checked'})
+        other = [{'type': 'association', 'url': 'https://www.zo-group.eu/about'}]
+        self.assertEqual(T.examine(c, other, 0, **kw)['sources'], [])
+        media = [{'type': 'exhibition', 'url': 'https://www.armyrecognition.com/zeta'}]
+        self.assertEqual(T.examine(c, media, 0, **kw)['sources'], ['page:armyrecognition.com'])
 
 
 if __name__ == '__main__':

@@ -47,6 +47,16 @@ COUNTRY_WORDS = {
 NOT_MEMBER_SITE = ('confindustria.', 'asd-europe.', 'edfnetwork.', 'nato.int', 'webarchiv.', 'publi.cz', 'bsky.app',
                    'flickr.', 'eda.europa', 'ec.europa', 'gov.', 'cookiebot', 'wordpress', 'w3.org', 'schema.org',
                    'googletagmanager', 'mailchimp', 'hubspot', 'webflow.', 'wix.', 'squarespace.', 'cloudflare')
+# Words too common to tie a site or a page to one company (review 04.12.2026: «tech», «systems» let a wrong site in).
+GENERIC = {'tech', 'technology', 'technologies', 'techno', 'system', 'systems', 'solution', 'solutions', 'defence',
+           'defense', 'group', 'international', 'industries', 'industry', 'industrial', 'engineering', 'services',
+           'service', 'security', 'electronics', 'electronic', 'aerospace', 'global', 'research', 'company', 'products',
+           'consulting', 'innovation', 'innovations', 'military', 'safety', 'holding', 'trade', 'trading', 'europe',
+           'and', 'the', 'for'}
+# Trade media and directories that list a company without being it (an independent page when the company has no site).
+TRADE_MEDIA = ('armyrecognition.', 'army-technology.', 'airforce-technology.', 'naval-technology.', 'janes.',
+               'defensenews.', 'defence-industries.', 'militarysystems-tech.', 'shephardmedia.', 'edrmagazine.',
+               'europages.', 'kompass.', 'northdata.', 'dnb.com', 'opencorporates.')
 _A = re.compile(r'<a\s[^>]*href=["\'](https?://[^"\'\s]+)["\'][^>]*>(.*?)</a>', re.S | re.I)
 
 # Legal entity on the site's legal page: a name ending in a legal form, register numbers by country.
@@ -80,7 +90,7 @@ def body_of(url):
 
 
 def name_words(name):
-    return [w for w in W.core(name).split() if len(w) >= 3][:3]
+    return [w for w in W.core(name).split() if len(w) >= 3 and w not in GENERIC][:3]
 
 
 def looks_like(name, url):
@@ -119,13 +129,14 @@ def member_site(name, raw, page_url):
 
 
 def site_names_company(name, text):
-    """Name on the site: the whole core name, or its first two words (a site from an association page is
-    tied to the company by the association)."""
+    """Name on the site: the whole core name, or its first two distinctive words. A name with one distinctive
+    word or none («Fabaris Systems», «Defence Tech») needs the whole core name: one word plus a common one is how a
+    wrong site got in (review 04.12.2026)."""
     t = f' {W.norm(text)} '
     core = W.core(name)
     words = name_words(name)
     return bool(core) and (f' {core} ' in t or (len(words) >= 2 and all(f' {w} ' in t for w in words[:2]))
-                           or (len(words) == 1 and len(words[0]) >= 4 and f' {words[0]} ' in t))
+                           or (len(words) == 1 and core == words[0] and len(core) >= 4 and f' {core} ' in t))
 
 
 def legal_entity(text, name=''):
@@ -144,7 +155,8 @@ def legal_entity(text, name=''):
             tw = W.core(tail).split()
             if not tw or tw[0] not in every:
                 continue
-            if not every or set(every) <= set(tw) and _form(tail) in (_form(name), None):
+            # a name without a legal form in the base («FERONYL») takes any form on its legal page
+            if not every or set(every) <= set(tw) and (_form(name) is None or _form(tail) in (_form(name), None)):
                 if tail not in names:
                     names.append(tail)
                 group = None
@@ -202,16 +214,24 @@ def country(db, votes):
 
 def linkedin_hit(name, results):
     """A linkedin.com/company result whose title carries the name (never opened, D03)."""
-    words = name_words(name)
+    words, core = name_words(name), W.core(name)
     for r in results or []:
-        if '/company/' in (r.get('url') or '') and 'linkedin.' in host(r.get('url')) and words and \
-                all(w in W.norm(r.get('title') or '') for w in words[:2]):
+        title = f" {W.norm(r.get('title') or '')} "
+        named = all(f' {w} ' in title for w in words[:2]) if len(words) >= 2 else bool(core) and f' {core} ' in title
+        if '/company/' in (r.get('url') or '') and 'linkedin.' in host(r.get('url')) and named:
             return r['url']
     return None
 
 
+def third_party(url):
+    """A page that lists the company without being it: a government / register / directory host or trade media."""
+    h = host(url)
+    return bool(h) and (not W.own(url) or any(m in h for m in TRADE_MEDIA))
+
+
 def tier(row):
-    """(tier, level, missing): full_card / brand_profile / missing (D01), level of the profile (D02, D04)."""
+    """(tier, level, missing): full_card / brand_profile / missing (D01), level of the profile (D02, D04).
+    A full card is one the spider publishes: gate passed and its level is not L0 (autofill holds L0, 22.11.2026)."""
     missing = [k for k, ok in (('website', row.get('website')), ('country', row.get('country')),
                                ('independent source', row.get('sources'))) if not ok]
     specialized = [p for p in row.get('products') or [] if p.get('specialized')]
@@ -221,7 +241,8 @@ def tier(row):
         lvl = 'L2 candidate' if all(p.get('kind') == 'component' for p in specialized) else 'L1 candidate'
     else:
         lvl = 'L0 (membership only)' if row.get('defence_body') else 'not established'
-    if row.get('register', {}).get('decision') == 'matched' and row.get('gate') == 'pass':
+    if row.get('register', {}).get('decision') == 'matched' and row.get('gate') == 'pass' and \
+            row.get('card_level') not in (None, 'L0'):
         return 'full_card', lvl, []
     return 'brand_profile', lvl, []
 
@@ -233,7 +254,7 @@ def page_text(url, opener):
     return final, raw
 
 
-def default_register(name, legal, ctry, opener=urllib.request.urlopen):
+def default_register(name, legal, ctry, opener=urllib.request.urlopen):  # noqa: B008
     """A free register confirms the legal entity (NO, FR, FI, CZ by name; PL by the KRS number)."""
     from .sources import registries as R
     n = (legal or {}).get('legal_name') or name
@@ -252,9 +273,9 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
             budget=None, gate=None):
     """One company -> row of the trial table. c: {id, name, country, website, ids}; signals: [{type, layer, url}];
     mentions: number of news mentions; search(q) -> [{url, title}] or None; products(c, website) -> kept products;
-    register(name, legal, country) -> identity; budget: {'searches': n} shared by the run; gate(c, identity,
-    products) -> 'pass' / 'fail'."""
-    budget = budget if budget is not None else {'searches': 0}
+    register(name, legal, country) -> identity; budget: {'left': n, 'searches': n} shared by the run;
+    gate(c, identity, products) -> {'gate': 'pass' / 'fail', 'level': card level} (or the bare gate string)."""
+    budget = budget if budget is not None else {'left': 0, 'searches': 0}
     row = {'id': c['id'], 'name': c['name'], 'steps': {}}
     bodies = sorted({b for s in signals if s.get('type') in ('association', 'exhibition') for b in [body_of(s.get('url'))] if b})
     row['defence_body'] = bodies[0] if bodies else None
@@ -314,6 +335,9 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
         if (site and (h == host(site) or h.endswith('.' + host(site)) or host(site).endswith('.' + h))) or \
                 looks_like(c['name'], s['url']):
             continue
+        # without a site we cannot tell the company's own second domain from a third party: only known ones count
+        if not site and not third_party(s['url']):
+            continue
         sources.append(f'page:{h}')
 
     # 4. legal entity from the site's legal pages
@@ -328,7 +352,8 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
     # identity in a free register
     ident = {'decision': 'not_checked', 'reason': 'no legal name on the site'}
     if row['country'] and (legal['legal_name'] or legal['numbers']):
-        ident = (register or default_register)(c['name'], legal, row['country'])
+        ident = register(c['name'], legal, row['country']) if register else \
+            default_register(c['name'], legal, row['country'], opener)
     row['register'] = {k: ident.get(k) for k in ('decision', 'scheme', 'id', 'reason') if ident.get(k)}
     # 5. products
     kept = []
@@ -340,7 +365,8 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
     row['products'] = [{'name': p['name'], 'kind': p['kind'], 'specialized': p['specialized'], 'url': p['url']}
                        for p in kept][:8]
     row['sources'] = sources
-    row['gate'] = gate({**c, 'country': row['country'], 'website': site}, ident, kept) if gate and \
+    got = gate({**c, 'country': row['country'], 'website': site}, ident, kept) if gate and \
         ident.get('decision') == 'matched' else None
+    row['gate'], row['card_level'] = (got.get('gate'), got.get('level')) if isinstance(got, dict) else (got, None)
     row['tier'], row['level'], row['missing'] = tier(row)
     return row

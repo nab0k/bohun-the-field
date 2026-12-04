@@ -73,8 +73,9 @@ def main():
         return got.get('kept') or []
 
     def gate(c, ident, kept):
-        return card({'id': c['id'], 'name': c['name'], 'country': c.get('country'), 'website': c.get('website')},
-                    ident, sig.get(c['id'], []), {'kept': kept, 'rejected': [], 'provider': None})['gate']
+        got = card({'id': c['id'], 'name': c['name'], 'country': c.get('country'), 'website': c.get('website')},
+                    ident, sig.get(c['id'], []), {'kept': kept, 'rejected': [], 'provider': None})
+        return {'gate': got['gate'], 'level': got['level']}
     budget, rows, started = {'left': a.searches, 'searches': 0}, [], time.monotonic()
     for s in sample:
         if time.monotonic() - started > a.minutes * 60:
@@ -95,13 +96,14 @@ def main():
         'tiers': {t: count('tier', t) for t in ('full_card', 'brand_profile', 'missing', 'error')},
         'levels': {lv: count('level', lv) for lv in sorted({str(r.get('level')) for r in rows})},
         'website_found_without_site': sum(1 for r in rows if r['sample'] == 'without site' and r.get('website')),
-        'legal_name_with_site': sum(1 for r in with_site if r.get('legal_name') or r.get('register_numbers')),
+        'legal_name_with_site': sum(1 for r in with_site if r.get('legal_name')),
+        'numbers_only_with_site': sum(1 for r in with_site if not r.get('legal_name') and r.get('register_numbers')),
         'register_matched': sum(1 for r in rows if (r.get('register') or {}).get('decision') == 'matched'),
         'country_found': sum(1 for r in rows if r.get('country')),
         'other_entity_named': sum(1 for r in rows if r.get('other_entity')),
         'third_party_page_source': sum(1 for r in rows if any(x.startswith('page:') for x in r.get('sources') or [])),
         'ac1_profiles_ge_40': count('tier', 'brand_profile') + count('tier', 'full_card') >= 40,
-        'ac2_legal_ge_25_of_50': sum(1 for r in with_site if r.get('legal_name') or r.get('register_numbers')) >= 25,
+        'ac2_legal_ge_25_of_50': sum(1 for r in with_site if r.get('legal_name')) >= 25,
         'ac4_no_email': '@' not in json.dumps(rows),
     }
     Path(a.out).write_text(json.dumps({'summary': summary, 'rows': rows}, ensure_ascii=False, indent=1))
