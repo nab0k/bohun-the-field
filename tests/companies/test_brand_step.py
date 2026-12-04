@@ -22,7 +22,7 @@ class Conn:
     def execute(self, sql, params=None):
         self.done.append((sql, params))
         rows = []
-        if sql is B.CANDIDATES_SQL:
+        if sql.startswith('select c.id, c.name'):
             rows = [{'id': 'co_1', 'name': 'TK Tech AB', 'country': None, 'website': None}]
         elif 'to_regclass' in sql:
             rows = [{'ok': self.table}]
@@ -77,6 +77,11 @@ class BrandStep(unittest.TestCase):
         conn = Conn(table=False)  # before the migration: no attempt row, the rest is written
         B.run(conn, examine=lambda *a, **k: ROW, write=True)
         self.assertNotIn(B.ATTEMPT_SQL, [q for q, _ in conn.done])
+
+    def test_attempt_filter_only_when_the_table_exists(self):
+        self.assertNotIn('brand_attempt', B.candidates_sql(False))
+        self.assertIn('brand_attempt', B.candidates_sql(True))
+        self.assertNotIn('{recent}', B.candidates_sql(True))
 
     def test_one_failing_company_does_not_stop_the_step(self):
         s = B.run(Conn(), examine=lambda *a, **k: 1 / 0, write=False, log=lambda *a: None)

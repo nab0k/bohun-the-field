@@ -20,13 +20,15 @@ from . import triangulate as T
 RETRY_DAYS = 60
 NOTE = 'B4BP brand profile auto {day}: built by triangulation (EXP-036 DESIGN v4), no register identity'
 CARDED = """select company_id from companies.profile_claim where claim_ref = 'b4:level' and qa_status = 'APPROVED'"""
+# the attempt filter is added only when the table exists (Postgres checks every relation of a query when planning
+# it, so «to_regclass(...) is null or ...» failed before the migration, dry run 04.12.2026)
+RECENT_SQL = """and not exists (select 1 from companies.brand_attempt a where a.company_id = c.id
+       and a.attempted_at > now() - make_interval(days => %(retry)s))"""
 CANDIDATES_SQL = f"""select c.id, c.name, c.country, c.website from companies.company c
 where c.excluded_reason is null
   and c.id not in ({CARDED})
   and exists (select 1 from companies.signal s where s.company_id = c.id and s.type in ('association', 'exhibition'))
-  and (to_regclass('companies.brand_attempt') is null or not exists (
-       select 1 from companies.brand_attempt a where a.company_id = c.id
-       and a.attempted_at > now() - make_interval(days => %(retry)s)))
+  {{recent}}
 order by (select max(m.id) from companies.mention_link m where m.company_id = c.id) desc nulls last, md5(c.id)
 limit %(limit)s"""
 SIGNALS_SQL = """select company_id, type, layer, url from companies.signal where company_id = any(%(ids)s) order by id"""
@@ -47,6 +49,10 @@ values (%(co)s, %(run)s, %(outcome)s, %(tier)s, %(level)s, %(reason)s)"""
 # Polish numbers open the register route of autofill (queue.route: KRS, or NIP as NATIONAL:PL)
 ID_SCHEMES = {'PL_KRS': 'KRS', 'PL_NIP': 'NATIONAL:PL'}
 KIND = {'association': 'association_listing', 'page': 'third_party_listing', 'linkedin (search result)': 'search_result'}
+
+
+def candidates_sql(attempts):
+    return CANDIDATES_SQL.replace('{recent}', RECENT_SQL if attempts else '')
 
 
 def base_changes(c, row):
@@ -128,7 +134,8 @@ def run(conn, search=None, products=None, gate=None, limit=3, write=False, minut
     today, started = today or date.today(), time.monotonic()
     run_label = f'B4BP auto {today.isoformat()}'
     note = NOTE.format(day=today.isoformat())
-    rows = conn.execute(CANDIDATES_SQL, {'retry': RETRY_DAYS, 'limit': limit}).fetchall()
+    attempts = conn.execute("select to_regclass('companies.brand_attempt') is not null as ok").fetchone()['ok']
+    rows = conn.execute(candidates_sql(attempts), {'retry': RETRY_DAYS, 'limit': limit}).fetchall()
     ids = [r['id'] for r in rows]
     sig, idn, men = {}, {}, {}
     if ids:
@@ -136,7 +143,6 @@ def run(conn, search=None, products=None, gate=None, limit=3, write=False, minut
             sig.setdefault(r['company_id'], []).append(dict(r))
         idn = {r['company_id']: r['ids'] for r in conn.execute(IDS_SQL, {'ids': ids}).fetchall()}
         men = {r['company_id']: r['n'] for r in conn.execute(MENTIONS_SQL, {'ids': ids}).fetchall()}
-    attempts = conn.execute("select to_regclass('companies.brand_attempt') is not null as ok").fetchone()['ok']
     summary = {'run': run_label, 'chosen': len(rows), 'outcomes': {}, 'tiers': {}, 'base': {'website': 0, 'country': 0, 'ids': 0},
                'claims': 0, 'searches': 0}
     budget = {'left': limit, 'searches': 0}
