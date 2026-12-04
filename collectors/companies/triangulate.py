@@ -57,6 +57,8 @@ GENERIC = {'tech', 'technology', 'technologies', 'techno', 'system', 'systems', 
 TRADE_MEDIA = ('armyrecognition.', 'army-technology.', 'airforce-technology.', 'naval-technology.', 'janes.',
                'defensenews.', 'defence-industries.', 'militarysystems-tech.', 'shephardmedia.', 'edrmagazine.',
                'europages.', 'kompass.', 'northdata.', 'dnb.com', 'opencorporates.')
+# Hosts of towns and public bodies that a base record sometimes holds as a company's website (dry run 05.12.2026).
+PUBLIC_BODY = ('kommune.', 'gemeinde', 'municipality', 'comune.', 'kunta.', 'kommun.', '.gov.', '.gouv.', 'stadt.')
 _A = re.compile(r'<a\s[^>]*href=["\'](https?://[^"\'\s]+)["\'][^>]*>(.*?)</a>', re.S | re.I)
 
 # Legal entity on the site's legal page: a name ending in a legal form, register numbers by country.
@@ -103,6 +105,12 @@ def looks_like(name, url):
                           or any(w in lab for w in words if len(w) >= 4) or W.domain_is_name({'name': name}, url))
 
 
+def same_name(name, url):
+    """The domain is the company's name, not just carries a word of it ('Red Cat Holdings' -> redcatholdings.com)."""
+    lab, core = W.label(url).replace('-', ''), W.core(name).replace(' ', '')
+    return bool(lab) and len(lab) >= 4 and (lab == core or core.startswith(lab) or W.domain_is_name({'name': name}, url))
+
+
 def member_site(name, raw, page_url):
     """The member's own website on an association member / exhibitor page, or None.
     One-company page: an external link shown as an address (soff, aobp, ads) or a domain like the name.
@@ -120,7 +128,9 @@ def member_site(name, raw, page_url):
         at = raw.lower().find(words[0])
         window = raw[at:at + 1500] if at >= 0 else ''
         near = [(u, t) for u, t in _A.findall(window) if W.own(u) and own_host not in host(u)]
-        return next((W.home(u) for u, _ in near if looks_like(name, u)), None)
+        # a list page names many firms: only a domain that is the company's name itself (dry run 05.12.2026:
+        # «Rolls-Royce» took rolls-roycemotorcars.com)
+        return next((W.home(u) for u, _ in near if same_name(name, u)), None)
     for u, t in links:
         shown = t.lower().removeprefix('http://').removeprefix('https://').removeprefix('www.').rstrip('/')
         if shown and (shown.split('/')[0] == host(u)) or looks_like(name, u):
@@ -293,6 +303,9 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
 
     # 2. website: base -> association page -> one search
     site, via = (W.home(c['website']), 'base') if c.get('website') else (None, None)
+    if site and (not W.own(site) or any(m in host(site) for m in PUBLIC_BODY)):
+        row['steps']['website'] = f'{site}: a public body, not the company (base)'  # «KONGSBERG» -> kongsberg.kommune.no
+        site, via = None, None
     member_texts = []
     for s in signals:
         if site or not body_of(s.get('url')):
@@ -306,7 +319,11 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
         except Exception as e:  # noqa: BLE001
             row['steps']['association page'] = f'{type(e).__name__}'
     if member_texts:
-        votes.append(('member page', country_words(' '.join(member_texts))))
+        # the member page and the association's home country are one source: CADSI's pages name Canada for every
+        # member (dry run 05.12.2026: Viasat, Parsons, IAI got CA). The page votes only for another country.
+        mp = country_words(' '.join(member_texts))
+        if mp and mp not in {cc for _, cc in votes}:
+            votes.append(('member page', mp))
     page = W.read(site, opener) if site else {}
     if site and not site_names_company(c['name'], page.get('text', '')):
         row['steps']['website'] = f'{site}: name not on the site' if 'text' in page else f'{site}: {page.get("error")}'
