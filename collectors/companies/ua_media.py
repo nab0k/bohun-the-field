@@ -136,8 +136,19 @@ def in_text(name, text):
     return len(n) >= 3 and (f' {n} ' in f' {name_norm(text)} ')
 
 
+# organisations Ukrainian defence media name often that are not companies (associations, state clusters and
+# marketplaces, media); the model called NAUDI a maker once (worker pass 05.12.2026 13:03)
+NOT_COMPANIES = {name_norm(n) for n in (
+    'NAUDI', 'НАУОП', 'Brave1', 'Brave1 Market', 'DOT-Chain', 'DOT-Chain Defence', 'Defence City', 'Defense City',
+    'АОЗ', 'Агенція оборонних закупівель', 'ДОТ', 'Державний оператор тилу', 'Міноборони', 'Мінстратегпром',
+    'Мінцифри', 'АрміяInform', 'Defense Express', 'Мілітарний', 'Оборонка', 'Getty Images', 'Naval News',
+    'Українська рада зброярів', 'Ukrainian Council of Gunsmiths', 'Tech Force', 'TrophyLab')}
+
+
 def keep(c, text):
     """(ok, reason) for one name of the model."""
+    if name_norm(split_abbr(c['name'])[0]) in NOT_COMPANIES or name_norm(c['name']) in NOT_COMPANIES:
+        return False, 'not_a_company'
     if not in_text(c['name'], text):
         return False, 'not_in_text'
     if X.NOT_A_BUSINESS.search(c['name']) or '@' in c['name']:

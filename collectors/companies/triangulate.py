@@ -339,12 +339,18 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
             results = search(W.query(c)) or []
         except Exception as e:  # noqa: BLE001
             row['steps']['search'] = type(e).__name__
+        # what the search gave and why each home page was refused: the dry run shows where the site is lost
+        # (05.12.2026: 9 of 10 Ukrainian companies got no site in GitHub, with no trace of the reason)
+        row['steps']['search_hits'] = [r.get('url') for r in results][:5]
+        tried = row['steps']['candidates'] = []
         for h in W.candidates(results, c, n=3):
             p = W.read(h, opener)
             t = p.get('text', '')
             if 'text' in p and (W.proof(c, t, [], False, h) or (looks_like(c['name'], h) and site_names_company(c['name'], t))):
                 site, via, page = p['url'], 'search', p
+                tried.append(f'{h}: ok')
                 break
+            tried.append(f'{h}: ' + (p.get('error') or 'name not proven on the site'))
         li = linkedin_hit(c['name'], results)
         if li:
             sources.append('linkedin (search result)')
