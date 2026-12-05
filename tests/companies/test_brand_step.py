@@ -16,8 +16,8 @@ CO = {'id': 'co_1', 'name': 'TK Tech AB', 'country': None, 'website': None}
 
 class Conn:
     """Records the statements; answers the selects of one pass."""
-    def __init__(self, table=True):
-        self.done, self.table = [], table
+    def __init__(self, table=True, searched=0):
+        self.done, self.table, self.searched = [], table, searched
 
     def execute(self, sql, params=None):
         self.done.append((sql, params))
@@ -26,6 +26,8 @@ class Conn:
             rows = [{'id': 'co_1', 'name': 'TK Tech AB', 'country': None, 'website': None}]
         elif 'to_regclass' in sql:
             rows = [{'ok': self.table}]
+        elif sql is B.SEARCHED_TODAY_SQL:
+            rows = [{'n': self.searched}]
         return type('R', (), {'fetchall': lambda s: rows, 'fetchone': lambda s: rows[0] if rows else None})()
 
     def transaction(self):
@@ -83,6 +85,20 @@ class BrandStep(unittest.TestCase):
         self.assertNotIn('brand_attempt', B.candidates_sql(False))
         self.assertIn('brand_attempt', B.candidates_sql(True))
         self.assertNotIn('{recent}', B.candidates_sql(True))
+
+    def test_daily_search_cap(self):
+        seen = []
+
+        def ex(c, sig, men, search, budget=None, **k):
+            seen.append(budget['left'])
+            return {**ROW, 'tier': 'missing', 'missing': ['website']}
+        conn = Conn(searched=30)
+        B.run(conn, examine=ex, write=False)
+        self.assertEqual(seen, [0])
+        self.assertIn("coalesce(c.website, '') <> ''", [q for q, _ in conn.done if q.startswith('select c.id')][0])
+        seen.clear()
+        B.run(Conn(searched=29), examine=ex, write=False, limit=3)
+        self.assertEqual(seen, [1])
 
     def test_one_failing_company_does_not_stop_the_step(self):
         s = B.run(Conn(), examine=lambda *a, **k: 1 / 0, write=False, log=lambda *a: None)
