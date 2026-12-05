@@ -83,6 +83,8 @@ class BrandStep(unittest.TestCase):
         self.assertNotIn('brand_attempt', B.candidates_sql(False))
         self.assertIn('brand_attempt', B.candidates_sql(True))
         self.assertNotIn('{recent}', B.candidates_sql(True))
+        self.assertIn("defence_media:%%", B.candidates_sql(False))
+        self.assertLess(B.candidates_sql(False).index("defence_media:%%') desc"), B.candidates_sql(False).index('mention_link'))
 
     def test_one_failing_company_does_not_stop_the_step(self):
         s = B.run(Conn(), examine=lambda *a, **k: 1 / 0, write=False, log=lambda *a: None)

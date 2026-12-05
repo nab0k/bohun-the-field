@@ -144,5 +144,14 @@ class Triangulate(unittest.TestCase):
         self.assertIsNone(row['country'])
 
 
+    def test_defence_media_article_is_a_source_and_evidence(self):
+        c = {'id': 'co_5', 'name': 'Kvertus', 'country': 'UA', 'website': None, 'ids': {}}
+        url = 'https://mezha.media/oboronka/kvertus-predstavila-novu-sistemu-reb-302183/'
+        sig = [{'type': 'news', 'counterpart': 'defence_media:oboronka', 'url': url}]
+        row = T.examine(c, sig, 0, opener=opener_for({}), register=lambda *a: {'decision': 'not_checked'})
+        self.assertIn('news', row['sources'])
+        self.assertEqual(row['evidence'], [{'label': 'media:mezha.media', 'url': url}])
+        self.assertIsNone(row['defence_body'])
+
 if __name__ == '__main__':
     unittest.main()
