@@ -152,6 +152,13 @@ class Triangulate(unittest.TestCase):
         self.assertIn('news', row['sources'])
         self.assertEqual(row['evidence'], [{'label': 'media:mezha.media', 'url': url}])
         self.assertIsNone(row['defence_body'])
+    def test_cyrillic_names_and_ukrainian_queries(self):
+        from collectors.companies import website_finder as W
+        self.assertEqual(W.norm('Темерланд'), 'temerland')
+        self.assertTrue(T.site_names_company('Антонов', 'ДП «Антонов» — авіабудівна компанія'))
+        self.assertTrue(T.looks_like('Антонов', 'https://www.antonov.com/'))
+        self.assertEqual(W.query({'name': 'SkyFall', 'country': 'UA'}), 'SkyFall Ukraine')
+
 
 if __name__ == '__main__':
     unittest.main()
