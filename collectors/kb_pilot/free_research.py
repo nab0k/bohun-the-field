@@ -47,14 +47,16 @@ def http_post(url, headers, body, timeout=30):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def exa(key, query, transport=http_post):
-    data = transport(EXA_URL, {"x-api-key": key}, {"query": query, "type": "auto", "numResults": RESULTS,
-                                                   "contents": {"text": {"maxCharacters": SNIPPET}}})
+def exa(key, query, transport=http_post, before=None):
+    body = {"query": query, "type": "auto", "numResults": RESULTS, "contents": {"text": {"maxCharacters": SNIPPET}}}
+    if before:  # only pages published before the event: its earlier steps, not re-reports of the news itself
+        body["endPublishedDate"] = before + "T00:00:00.000Z"
+    data = transport(EXA_URL, {"x-api-key": key}, body)
     return [{"uri": r.get("url"), "title": r.get("title") or "", "text": (r.get("text") or "")[:SNIPPET]}
             for r in (data or {}).get("results") or [] if isinstance(r, dict) and r.get("url")]
 
 
-def tavily(key, query, transport=http_post):
+def tavily(key, query, transport=http_post, before=None):  # no date filter: the fallback stays as proven
     data = transport(TAVILY_URL, {"Authorization": "Bearer " + key},
                      {"query": query, "search_depth": "basic", "max_results": RESULTS, "topic": "general"})
     return [{"uri": r.get("url"), "title": r.get("title") or "", "text": (r.get("content") or "")[:SNIPPET]}
@@ -87,13 +89,13 @@ class FreeSearch:
         for name, fn, var in (("exa", exa, "EXA_API_KEY"), ("tavily", tavily, "TAVILY_API_KEY")):
             key = key_line(env.get(var) or "")
             if key:
-                providers.append((name, lambda q, fn=fn, key=key: fn(key, q, transport)))
+                providers.append((name, lambda q, before=None, fn=fn, key=key: fn(key, q, transport, before)))
         return cls(providers, int(env.get("KB_FREE_SEARCH_CAP") or DEFAULT_CAP))
 
     def _note(self, bucket, key):
         self.stats[bucket][key] = self.stats[bucket].get(key, 0) + 1
 
-    def __call__(self, query):
+    def __call__(self, query, before=None):
         with self.lock:
             if self.used >= self.cap or not self.providers:
                 self.stats["skipped_cap"] += 1
@@ -102,7 +104,7 @@ class FreeSearch:
             self.stats["queries"] += 1
         for name, call in self.providers:
             try:
-                rows = call(query)
+                rows = call(query, before=before)
             except urllib.error.HTTPError as exc:
                 with self.lock:
                     self._note("errors", "%s_http_%d" % (name, exc.code))
@@ -118,11 +120,32 @@ class FreeSearch:
         return []
 
 
+# Names the grouping gives when there is no programme (05.12: "core defence" for 20 of 69 groups); a query on them
+# finds nothing about the event.
+GENERIC_PROGRAMMES = {"", "core defence", "defence", "defense", "other", "none", "n/a", "unknown"}
+
+
 def query_for(ev):
+    """A query for the history behind the event, not for the event itself (05.12: the headline as the query found
+    the same news, its re-reports or essays, and 47 of 50 held events had 0-2 dated steps). The subject is the
+    programme, else the main organisation, else the headline; the group's distinctive terms narrow it."""
     items, group = ev["items"], ev["group"]
     head = items[0]["title"]
-    programme = group.get("programme")
-    return ("%s %s" % (head, programme) if programme and programme.lower() not in head.lower() else head)[:300]
+    programme = (group.get("programme") or "").strip()
+    if programme.lower().replace("-", " ") in GENERIC_PROGRAMMES:
+        programme = ""
+    subject = programme or next(
+        (o.strip() for o in group.get("organisations") or [] if isinstance(o, str) and o.strip()), "") or head
+    terms = [t.strip() for t in group.get("terms") or [] if isinstance(t, str) and t.strip()
+             and t.strip().lower() not in subject.lower()][:3]
+    return ("%s %s: earlier contracts, decisions, deliveries and milestones"
+            % (subject, " ".join(terms))).replace("  ", " ")[:300]
+
+
+def before_for(ev):
+    """The event day (earliest item): the search keeps pages published before it."""
+    days = sorted(it["published"][:10] for it in ev["items"] if it.get("published"))
+    return days[0] if days else None
 
 
 def request(cheap, ev, sources):
