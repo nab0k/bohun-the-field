@@ -120,6 +120,12 @@ class UaMedia(unittest.TestCase):
                      index, {'co_k': ('UA', None)})
         self.assertEqual(got, [('signal', 'co_k', False)])
 
+    def test_associations_and_state_bodies_are_not_companies(self):
+        text = 'Члени NAUDI та Brave1 разом з компанією Skyeton'
+        self.assertEqual(U.keep({'name': 'NAUDI', 'ukrainian': True, 'role': 'maker'}, text), (False, 'not_a_company'))
+        self.assertEqual(U.keep({'name': 'Brave1', 'ukrainian': True, 'role': 'maker'}, text), (False, 'not_a_company'))
+        self.assertEqual(U.keep({'name': 'Skyeton', 'ukrainian': True, 'role': 'maker'}, text), (True, None))
+
     def test_items_only_about_makers(self):
         self.assertTrue(U.wanted('https://armyinform.com.ua/2026/12/01/x/', 'Кількість резидентів Defence City зросла до 70 підприємств'))
         self.assertFalse(U.wanted('https://armyinform.com.ua/2026/12/04/y/', 'Зеленський нагородив артилеристів'))
