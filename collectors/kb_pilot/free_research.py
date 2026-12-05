@@ -10,6 +10,7 @@ A search failure never stops the run: the event is researched from the news and 
 """
 import json
 import os
+import re
 import threading
 import urllib.error
 import urllib.request
@@ -60,6 +61,18 @@ def tavily(key, query, transport=http_post):
             for r in (data or {}).get("results") or [] if isinstance(r, dict) and r.get("url")]
 
 
+def key_line(text):
+    """The key out of a secret that may carry a label and notes (19.11: EXA_API_KEY was set from the whole key file;
+    05.12: 20 of 20 Exa calls per run failed with ValueError before HTTP). Same rule as A1SD providers.key_line: the
+    one line of 20+ letters, digits, dots, dashes or underscores. A value that still is not one header-safe line gives
+    "" (provider skipped) instead of a request that can only fail."""
+    lines = [l.strip() for l in (text or "").splitlines() if l.strip()]
+    keys = [l for l in lines if re.fullmatch(r"[\w.-]{20,}", l)]
+    if len(keys) == 1:
+        return keys[0]
+    return lines[0] if len(lines) == 1 and re.fullmatch(r"[\x21-\x7e]+", lines[0]) else ""
+
+
 class FreeSearch:
     """search(query) -> [{"uri", "title", "text"}]; at most `cap` calls per run, never raises."""
 
@@ -72,7 +85,7 @@ class FreeSearch:
     def from_env(cls, env=os.environ, transport=http_post):
         providers = []
         for name, fn, var in (("exa", exa, "EXA_API_KEY"), ("tavily", tavily, "TAVILY_API_KEY")):
-            key = (env.get(var) or "").strip()
+            key = key_line(env.get(var) or "")
             if key:
                 providers.append((name, lambda q, fn=fn, key=key: fn(key, q, transport)))
         return cls(providers, int(env.get("KB_FREE_SEARCH_CAP") or DEFAULT_CAP))

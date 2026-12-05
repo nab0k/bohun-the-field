@@ -197,7 +197,7 @@ class FreeModel:
             except urllib.error.HTTPError as exc:
                 self._note("%s_http_%d" % (p.name, exc.code))
                 with self.lock:
-                    if exc.code in (401, 403):
+                    if exc.code in (401, 402, 403):  # 402: the account needs payment (Mistral, 03-05.12)
                         self.off.add(p.name)
                     elif exc.code == 429:
                         self.rate_limited[p.name] = self.rate_limited.get(p.name, 0) + 1
