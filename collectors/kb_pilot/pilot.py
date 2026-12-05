@@ -277,6 +277,10 @@ def valid_groups(answer, n):
     return groups
 
 
+# Groups the grouping step marks as not an event are held at once (05.12: ~21 of 55 held groups were essays, studies,
+# polls or non-defence news, each spending research and writer calls). Missing or unknown kind counts as an event.
+SKIP_KINDS = {"analysis": "not_an_event", "off_topic": "not_defence_relevant"}
+
 GROUP_CHUNK = 40  # 158 items in one grouping call cut the answer (run 41090801240: MODEL_INCOMPLETE_OUTPUT)
 
 
@@ -767,6 +771,17 @@ def run(cur, model, items, companies_by_event, doctrine_records, out_dir, fetche
     evs = []
     for g in groups:
         ev_items = [items[n - 1] for n in g["items"]]
+        skip = SKIP_KINDS.get(str(g.get("kind") or "").strip().lower())
+        if skip:  # an essay or a non-defence item: held before research and writing, no model call spent on it
+            result["events"].append({
+                "titles": [it["title"] for it in ev_items], "item_ids": [it["item_id"] for it in ev_items],
+                "old_event_ids": [it["event_id"] for it in ev_items if it["event_id"]], "topic": g.get("topic"),
+                "type": ev_items[0]["type"], "date": ev_items[0]["published"][:10], "place": g.get("place"),
+                "programme": g.get("programme"), "countries": g.get("countries"), "kind": g.get("kind"),
+                "news": [{"title": it["title"], "url": it["url"], "outlet": it["outlet"],
+                          "date": it["published"][:10]} for it in ev_items],
+                "outcome": "HOLD", "reasons": [skip], "cost_micro_usd": 0})
+            continue
         ev = prepare(cur, g, ev_items, doctrine_records, store)
         ev["record"] = {"titles": [it["title"] for it in ev_items], "item_ids": [it["item_id"] for it in ev_items],
                         "old_event_ids": [it["event_id"] for it in ev_items if it["event_id"]], "topic": ev["topic"],
@@ -805,7 +820,7 @@ def run(cur, model, items, companies_by_event, doctrine_records, out_dir, fetche
         need = [ev for ev in evs if not ev.get("enough")]
         if searcher is not None:  # free route: paid Gemini search is not called at all
             for ev in need:
-                ev["sources"] = searcher(free_research.query_for(ev))
+                ev["sources"] = searcher(free_research.query_for(ev), before=free_research.before_for(ev))
             live = phase(need, lambda ev: free_research.request(cheap, ev, ev["sources"]),
                          lambda ev, research, info: ev.update(
                              research=research, rinfo=free_research.info(ev["sources"], bool(ev["sources"])),

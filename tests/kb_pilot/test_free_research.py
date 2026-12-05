@@ -24,10 +24,10 @@ class SearchTest(unittest.TestCase):
     def test_exa_then_tavily_and_cap(self):
         calls = []
 
-        def exa_down(q):
+        def exa_down(q, before=None):
             calls.append("exa"); raise urllib.error.HTTPError("u", 429, "busy", {}, None)
 
-        def tav(q):
+        def tav(q, before=None):
             calls.append("tavily"); return SOURCES
         s = FreeSearch([("exa", exa_down), ("tavily", tav)], cap=1)
         self.assertEqual(s("PAC-3"), SOURCES)
@@ -71,7 +71,7 @@ class FreeRouteTest(unittest.TestCase):
         gem = Gemini("k", Ledger(), paid_402)                          # any paid call would stop the run
         free_t = Scripted([openai_reply(one_group()), openai_reply(RESEARCH), openai_reply(SHORT)])
         cheap = FreeModel(gem, account="a", token="t", transport=free_t, paid=False)
-        searcher = FreeSearch([("exa", lambda q: sources)], cap=5)
+        searcher = FreeSearch([("exa", lambda q, before=None: sources)], cap=5)
         with tempfile.TemporaryDirectory() as d:
             result = pilot.run(FakeCursor(), gem, ITEMS, {}, DOCTRINE, Path(d), fetcher=fake_pages, cheap=cheap,
                                searcher=searcher)
@@ -158,3 +158,70 @@ class HardeningTest(unittest.TestCase):
         self.assertFalse(pilot.all_events_failed({"events": [{"outcome": "error"}, {"outcome": "HOLD"}]}))
         self.assertFalse(pilot.all_events_failed({"events": []}))          # empty window stays green
         self.assertFalse(pilot.all_events_failed({"events": [{"outcome": "HOLD"}] * 5}))
+
+
+class HistorySearchTest(unittest.TestCase):
+    """05.12.2026: the headline as the query found the same news; 47 of 50 held events had 0-2 dated steps."""
+
+    EV = {"items": [{"title": "Norway picks AW101 helicopters for its new frigates", "published": "2026-12-04T08:00:00Z"},
+                    {"title": "Noruega selecciona el AW101", "published": "2026-12-03T20:00:00Z"}],
+          "group": {"programme": "Type 26 frigate helicopter", "organisations": ["Leonardo"],
+                    "terms": ["AW101", "Norwegian Navy", "type 26 frigate helicopter"]}}
+
+    def test_query_asks_for_history_of_the_programme(self):
+        q = free_research.query_for(self.EV)
+        self.assertTrue(q.startswith("Type 26 frigate helicopter AW101 Norwegian Navy"))
+        self.assertIn("earlier contracts", q)
+        self.assertNotIn("Norway picks", q)                       # not the headline
+        self.assertEqual(free_research.before_for(self.EV), "2026-12-03")
+
+    def test_subject_falls_back_to_organisation_then_headline(self):
+        ev = {"items": self.EV["items"], "group": {"programme": "", "organisations": ["Leonardo"], "terms": []}}
+        self.assertTrue(free_research.query_for(ev).startswith("Leonardo"))
+        ev = {"items": self.EV["items"], "group": {"programme": "core defence", "organisations": ["Leonardo"]}}
+        self.assertTrue(free_research.query_for(ev).startswith("Leonardo"))  # a generic name is not a programme
+        ev = {"items": self.EV["items"], "group": {}}
+        self.assertTrue(free_research.query_for(ev).startswith("Norway picks AW101"))
+
+    def test_exa_gets_the_date_and_tavily_does_not(self):
+        seen = []
+
+        def t(url, headers, body):
+            seen.append(body)
+            return {"results": []}
+        s = FreeSearch.from_env(env={"EXA_API_KEY": "exa_" + "a1b2c3d4" * 4, "TAVILY_API_KEY": "tvly-" + "x" * 24},
+                                transport=t)
+        s("q", before="2026-12-03")
+        self.assertEqual(seen[0]["endPublishedDate"], "2026-12-03T00:00:00.000Z")
+        self.assertNotIn("endPublishedDate", seen[1])
+        s("q")
+        self.assertNotIn("endPublishedDate", seen[2])
+
+
+class SkipKindTest(unittest.TestCase):
+    def run_kind(self, kind):
+        gem = Gemini("k", Ledger(), paid_402)
+        free_t = Scripted([openai_reply({"groups": [dict(g, kind=kind) for g in one_group()["groups"]]}),
+                           openai_reply(RESEARCH), openai_reply(SHORT)])
+        cheap = FreeModel(gem, account="a", token="t", transport=free_t, paid=False)
+        calls = []
+        searcher = FreeSearch([("exa", lambda q, before=None: calls.append(q) or SOURCES)], cap=5)
+        with tempfile.TemporaryDirectory() as d:
+            result = pilot.run(FakeCursor(), gem, ITEMS, {}, DOCTRINE, Path(d), fetcher=fake_pages, cheap=cheap,
+                               searcher=searcher)
+        return result, calls, free_t
+
+    def test_essay_is_held_without_search_or_model(self):
+        for kind, reason in (("analysis", "not_an_event"), ("off_topic", "not_defence_relevant")):
+            result, calls, free_t = self.run_kind(kind)
+            self.assertTrue(result["events"])
+            self.assertTrue(all(e["outcome"] == "HOLD" and e["reasons"] == [reason] for e in result["events"]))
+            self.assertEqual(calls, [])                                   # no search
+            self.assertEqual(len(free_t.bodies), 1)                       # only the grouping call
+            self.assertFalse(pilot.all_events_failed(result))
+
+    def test_event_and_unknown_kind_go_on(self):
+        for kind in ("event", None, "something"):
+            result, calls, free_t = self.run_kind(kind)
+            self.assertEqual(len(calls), len(result["events"]))
+            self.assertTrue(all("not_an_event" not in (e.get("reasons") or []) for e in result["events"]))

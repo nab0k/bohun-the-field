@@ -14,6 +14,11 @@ GROUP_SYSTEM = """You prepare defence-industry news for analysis. You receive nu
    them, give its name exactly as listed. Otherwise name the programme the way its owner calls it (e.g. "PAC-3 MSE",
    "Galileo Second Generation"), not the headline.
 4. topic: the closest slug from topics, or "other".
+5. kind: "event" when the items report a concrete real-world step: a decision, budget, tender, contract, order,
+   delivery, test, launch, deployment, merger, appointment or an incident involving armed forces or the defence
+   industry. "analysis" when they are an opinion piece, essay, explainer, study, survey or trend article without
+   such a step. "off_topic" when they are not about defence, security forces or the defence industry. When unsure,
+   "event".
 Use only the given text; do not add facts."""
 
 GROUP_SCHEMA = {
@@ -28,7 +33,8 @@ GROUP_SCHEMA = {
             "countries": {"type": "array", "items": {"type": "string"}},
             "topic": {"type": "string"},
             "place": {"type": "object", "required": ["label", "lat", "lon"], "properties": {
-                "label": {"type": "string"}, "lat": {"type": "number"}, "lon": {"type": "number"}}}}}}}}
+                "label": {"type": "string"}, "lat": {"type": "number"}, "lon": {"type": "number"}}},
+            "kind": {"type": "string", "enum": ["event", "analysis", "off_topic"]}}}}}}
 
 RESEARCH_SYSTEM = """You are the research desk of a defence-industry analysis service (BD, procurement, supply chain
 readers). For one news event you build the background an analyst needs, as in this standard: an event is placed in
