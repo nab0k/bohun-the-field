@@ -49,12 +49,17 @@ select s.channel_id, s.canonical_url, d.rules_version, case when d.decision='acc
 from source_discovery.source_state s
 join lateral (select decision, rules_version, record, reasons from source_discovery.admission_decision a
               where a.channel_id = s.channel_id order by decision_id desc limit 1) d on true
-left join lateral (select etag, last_modified from source_discovery.feed_poll f
+left join lateral (select case when f.polled_at > now() - interval '1 day' then etag end as etag,
+                          case when f.polled_at > now() - interval '1 day' then last_modified end as last_modified
+                   from source_discovery.feed_poll f
                    where f.channel_id = s.channel_id and f.http_status = 200 order by polled_at desc limit 1) p on true
 where s.status = 'accepted' and s.delivery = 'feed'
 order by s.since
 """
 
+
+# 05.12: a cache mark (ETag / Last-Modified) older than a day is not sent, so a server stuck on 304 is read in full
+# once a day (quantum-systems.com answered 304 for 12 days while it published; the comparison of 21-28.11)
 
 # A4SC-06 busy feeds (owner 21.11 "опрашивать частые ленты чаще", Miniflux's entry-frequency idea): 8+ new entries a
 # day over 7 days, or a poll of the last day whose every entry was fresh (the feed window may be shorter than 2 hours)
@@ -71,7 +76,9 @@ where polled_at > now() - interval '1 day' and entries >= 10 and fresh >= entrie
 COMPARE_SQL = """
 select s.channel_id, s.canonical_url, p.etag, p.last_modified
 from source_discovery.source_state s
-left join lateral (select etag, last_modified from source_discovery.feed_poll f
+left join lateral (select case when f.polled_at > now() - interval '1 day' then etag end as etag,
+                          case when f.polled_at > now() - interval '1 day' then last_modified end as last_modified
+                   from source_discovery.feed_poll f
                    where f.channel_id = s.channel_id and f.http_status = 200 order by polled_at desc limit 1) p on true
 where s.status = 'accepted' and s.delivery = 'feed_compare'
 order by s.since
