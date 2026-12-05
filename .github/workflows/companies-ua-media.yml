@@ -4,9 +4,6 @@ name: Company Ukrainian defence media (EXP-036)
 # writes nothing (dry run); the table is a workflow artifact kept 3 days, the log shows counts only (public
 # repository). Free models only (no paid Gemini key). The worker runs the same step every pass (step 2d).
 on:
-  push:  # TEMPORARY: dry run of the branch, removed before the PR
-    branches: [feat/ua-media]
-    paths: ['collectors/companies/ua_media.py', '.github/workflows/companies-ua-media.yml']
   workflow_dispatch:
     inputs:
       limit:
