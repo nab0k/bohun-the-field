@@ -295,6 +295,9 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
     evidence = [{'label': f'association:{body_of(s.get("url"))}', 'url': s['url']} for s in signals
                 if s.get('type') in ('association', 'exhibition') and body_of(s.get('url'))]
     sources += sorted({s['type'] for s in signals if s.get('type') not in ('association', 'exhibition', 'legacy_assessment')})
+    # a defence media article that names the company (Ukraine, «Оборонка» import 05.12.2026): an independent source
+    evidence += [{'label': f'media:{host(s["url"])}', 'url': s['url']} for s in signals
+                 if s.get('type') == 'news' and str(s.get('counterpart') or '').startswith('defence_media:') and s.get('url')]
     if mentions:
         sources.append('news')
     if any(k in (c.get('ids') or {}) for k in ('LEI', 'EU_PIC', 'UEI', 'TED_ORG')) or \

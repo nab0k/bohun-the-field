@@ -27,11 +27,14 @@ RECENT_SQL = """and not exists (select 1 from companies.brand_attempt a where a.
 CANDIDATES_SQL = f"""select c.id, c.name, c.country, c.website from companies.company c
 where c.excluded_reason is null
   and c.id not in ({CARDED})
-  and exists (select 1 from companies.signal s where s.company_id = c.id and s.type in ('association', 'exhibition'))
+  and exists (select 1 from companies.signal s where s.company_id = c.id and (s.type in ('association', 'exhibition')
+    or (s.type = 'news' and s.counterpart like 'defence_media:%%')))
   {{recent}}
-order by (select max(m.created_at) from companies.mention_link m where m.company_id = c.id) desc nulls last, md5(c.id)
+-- companies named by defence media first (Ukraine, «Оборонка» import 05.12.2026): they have no other source yet
+order by exists (select 1 from companies.signal s where s.company_id = c.id and s.counterpart like 'defence_media:%%') desc,
+  (select max(m.created_at) from companies.mention_link m where m.company_id = c.id) desc nulls last, md5(c.id)
 limit %(limit)s"""
-SIGNALS_SQL = """select company_id, type, layer, url from companies.signal where company_id = any(%(ids)s) order by id"""
+SIGNALS_SQL = """select company_id, type, layer, url, counterpart from companies.signal where company_id = any(%(ids)s) order by id"""
 IDS_SQL = """select company_id, jsonb_object_agg(scheme, value) as ids from companies.company_identifier
 where company_id = any(%(ids)s) group by company_id"""
 MENTIONS_SQL = """select company_id, count(*) as n from companies.mention_link where company_id = any(%(ids)s)
