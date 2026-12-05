@@ -56,6 +56,7 @@ class BrandStep(unittest.TestCase):
     def test_base_changes_fill_only_gaps(self):
         got = B.base_changes(CO, ROW)
         self.assertEqual((got['website'], got['country']), ('https://www.tk-tech.se/', 'SE'))
+        self.assertIsNone(B.base_changes(CO, {**ROW, 'tier': 'missing', 'missing': ['country']})['website'])
         got = B.base_changes({**CO, 'website': 'https://old.se/', 'country': 'SE'}, {**ROW, 'country_how': 'base'})
         self.assertEqual((got['website'], got['country']), (None, None))
         pl = B.base_changes(CO, {**ROW, 'country': 'PL', 'register_numbers': {'PL_KRS': '0000657652', 'PL_NIP': '759-161-51-38'}})

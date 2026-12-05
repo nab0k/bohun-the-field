@@ -58,7 +58,10 @@ def candidates_sql(attempts):
 def base_changes(c, row):
     """What goes into the base for one company: {'website', 'country', 'ids': [(scheme, value)]}."""
     out = {'website': None, 'country': None, 'ids': []}
-    if row.get('website') and row.get('website_via') != 'base' and not c.get('website'):
+    # a site found here goes into the base only with a profile or a full card: alone it is not checked enough
+    # (dry run 05.12.2026: «Viasat» -> viasat.com.ua, «Rolls-Royce» -> the motor cars newsroom)
+    if row.get('website') and row.get('website_via') != 'base' and not c.get('website') and \
+            row.get('tier') in ('brand_profile', 'full_card'):
         out['website'] = row['website']
     if row.get('country') and not c.get('country') and row.get('country_how') != 'base':
         out['country'] = row['country']
