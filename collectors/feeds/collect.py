@@ -54,8 +54,15 @@ left join lateral (select case when f.polled_at > now() - interval '1 day' then 
                    from source_discovery.feed_poll f
                    where f.channel_id = s.channel_id and f.http_status = 200 order by polled_at desc limit 1) p on true
 where s.status = 'accepted' and s.delivery = 'feed'
+  and not exists (select 1 from (select f.error, f.polled_at from source_discovery.feed_poll f
+                                 where f.channel_id = s.channel_id order by f.polled_at desc limit 3) q
+                  having count(*) = 3 and bool_and(q.error is not null and q.error <> 'robots')
+                     and max(q.polled_at) > now() - interval '1 day')
 order by s.since
 """
+
+# 05.12 quarantine (owner "надо чтоб автоматически происходила починка", DESIGN_SELF_REPAIR.md): a feed whose last
+# three polls failed at the site (not robots) is read once a day instead of every 2 hours; one good poll brings it back.
 
 
 # 05.12: a cache mark (ETag / Last-Modified) older than a day is not sent, so a server stuck on 304 is read in full
