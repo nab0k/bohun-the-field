@@ -84,6 +84,27 @@ def article_text(raw):
     return title, text[:MAX_TEXT]
 
 
+ABBR = re.compile(r'^(.{4,}?)\s*\(([^()]{2,15})\)$')
+ALIAS_SQL = """insert into companies.company_alias (company_id, alias, alias_norm, source)
+values (%(co)s, %(alias)s, %(alias_norm)s, 'ua_media') on conflict do nothing"""
+PAUSE = 1.0  # seconds between article pages (two «Оборонка» pages failed once in the dry run of 05.12.2026)
+
+
+def split_abbr(name):
+    """'Краматорський завод важкого верстатобудування (КЗВВ)' -> (full name, 'КЗВВ'); no brackets -> (name, None)."""
+    m = ABBR.match(name)
+    return (m.group(1).strip(), m.group(2).strip()) if m else (name, None)
+
+
+def page(url, opener):
+    """The article page; one more try after a pause when the first one fails."""
+    try:
+        return _fetch(url, opener)
+    except Exception:  # noqa: BLE001
+        time.sleep(PAUSE * 3)
+        return _fetch(url, opener)
+
+
 def wanted(url, title):
     """An item of the base worth an article read: its title or its address speaks of makers."""
     return bool(TITLE.search(title or '') or SLUG.search(url.rsplit('/', 1)[-1]))
@@ -167,7 +188,8 @@ def plan(names, index, countries):
     ('new', name) for a new Ukrainian maker, ('skip', reason). countries: id -> (country, excluded_reason)."""
     out = []
     for c in names:
-        match, found = index.match(c['name'])
+        full, abbr = split_abbr(c['name'])
+        match, found = index.match(full, abbr)
         if match in ('linked', 'linked_core'):
             cid = sorted(found)[0]
             ctry, excluded = countries.get(cid, (None, None))
@@ -247,7 +269,8 @@ def run(conn, ask=None, opener=urllib.request.urlopen, limit=4, write=False, min
             if not allowed(url, opener):
                 outcome, names = 'robots', []
             else:
-                _, raw = _fetch(url, opener)
+                time.sleep(PAUSE)
+                _, raw = page(url, opener)
                 title, text = article_text(raw)
                 names = parse(ask(PROMPT.format(title=title, text=text))) if ask else []
                 outcome = 'read'
@@ -261,7 +284,7 @@ def run(conn, ask=None, opener=urllib.request.urlopen, limit=4, write=False, min
                 else:
                     stats['skipped'][why] = stats['skipped'].get(why, 0) + 1
             stats['kept'] += len(kept)
-            ids = [sorted(f)[0] for c in kept for m, f in [index.match(c['name'])] if m in ('linked', 'linked_core')]
+            ids = [sorted(f)[0] for c in kept for m, f in [index.match(*split_abbr(c['name']))] if m in ('linked', 'linked_core')]
             countries = {r['id']: (r['country'], r['excluded_reason'])
                          for r in conn.execute(COUNTRY_OF_SQL, {'ids': ids}).fetchall()} if ids else {}
             actions = plan(kept, index, countries)
@@ -279,10 +302,13 @@ def run(conn, ask=None, opener=urllib.request.urlopen, limit=4, write=False, min
                             if k in new_ids:
                                 continue
                             cid = new_company_id()
+                            full, abbr = split_abbr(a[1])
                             conn.execute(X.INSERT_COMPANY_SQL, {
-                                'id': cid, 'name': a[1], 'name_norm': name_norm(a[1]), 'country': 'UA',
+                                'id': cid, 'name': full, 'name_norm': name_norm(full), 'country': 'UA',
                                 'status': 'candidate', 'excluded_reason': None,
                                 'flags': json.dumps(['from_defence_media', 'ua_media'])})
+                            if abbr and name_norm(abbr):
+                                conn.execute(ALIAS_SQL, {'co': cid, 'alias': abbr, 'alias_norm': name_norm(abbr)})
                             new_ids[k] = cid
                             created += 1
                             target, set_ua = cid, False

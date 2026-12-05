@@ -6,6 +6,8 @@ from collectors.companies import discovery as X
 from collectors.companies import ua_media as U
 from tests.companies.test_triangulate import Resp
 
+U.PAUSE = 0
+
 ARTICLE = 'https://defence-ua.com/news/ukrajinska_kompanija_skyeton_pokazala_dron-25000.html'
 PAGE = ('<html><head><title>Українська компанія Skyeton показала дрон</title></head><body><nav>Головна Новини</nav>'
         '<p>Українська компанія Skyeton показала новий розвідувальний дрон Raybird для ЗСУ на виставці.</p>'
@@ -108,6 +110,15 @@ class UaMedia(unittest.TestCase):
         pages['https://defence-ua.com/sitemap/post-2026-10.xml'] = '<urlset></urlset>'
         self.assertEqual(U.sitemap_urls(opener_for(pages), '2026-11'), ([], '2026-10'))
         self.assertEqual(U.sitemap_urls(opener_for(pages), '2022-02'), ([], '2022-02'))  # before 2022-02: done
+
+    def test_abbreviation_in_brackets_becomes_an_alias(self):
+        self.assertEqual(U.split_abbr('Краматорський завод важкого верстатобудування (КЗВВ)'),
+                         ('Краматорський завод важкого верстатобудування', 'КЗВВ'))
+        self.assertEqual(U.split_abbr('Skyeton'), ('Skyeton', None))
+        index = X.Index(COMPANIES + [{'id': 'co_k', 'name': 'КЗВВ', 'aliases': []}])
+        got = U.plan([{'name': 'Краматорський завод важкого верстатобудування (КЗВВ)', 'ukrainian': True, 'role': 'maker'}],
+                     index, {'co_k': ('UA', None)})
+        self.assertEqual(got, [('signal', 'co_k', False)])
 
     def test_items_only_about_makers(self):
         self.assertTrue(U.wanted('https://armyinform.com.ua/2026/12/01/x/', 'Кількість резидентів Defence City зросла до 70 підприємств'))
