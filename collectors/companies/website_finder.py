@@ -47,8 +47,17 @@ _LINK = re.compile(r'<a\s[^>]*href=["\']([^"\'#]+)["\'][^>]*>(.*?)</a>', re.S | 
 FOLD = str.maketrans({'ø': 'o', 'Ø': 'O', 'æ': 'ae', 'Æ': 'AE', 'ß': 'ss', 'ł': 'l', 'Ł': 'L', 'đ': 'd', 'œ': 'oe'})
 
 
+# Ukrainian (and Russian) letters in Latin, so a Cyrillic name and a Cyrillic site are compared at all («Темерланд»,
+# «Антонов» became '' before, 05.12.2026); the same text on both sides gives the same spelling.
+CYR = str.maketrans({'а': 'a', 'б': 'b', 'в': 'v', 'г': 'h', 'ґ': 'g', 'д': 'd', 'е': 'e', 'є': 'ie', 'ж': 'zh', 'з': 'z',
+                     'и': 'y', 'і': 'i', 'ї': 'i', 'й': 'i', 'к': 'k', 'л': 'l', 'м': 'm', 'н': 'n', 'о': 'o', 'п': 'p',
+                     'р': 'r', 'с': 's', 'т': 't', 'у': 'u', 'ф': 'f', 'х': 'kh', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh',
+                     'щ': 'shch', 'ь': '', 'ю': 'iu', 'я': 'ia', 'ы': 'y', 'э': 'e', 'ё': 'e', 'ъ': '', '’': '', "'": ''})
+
+
 def norm(s):
-    s = unicodedata.normalize('NFKD', str(s or '').translate(FOLD)).encode('ascii', 'ignore').decode().lower()
+    s = str(s or '').lower().translate(CYR).translate(FOLD)
+    s = unicodedata.normalize('NFKD', s).encode('ascii', 'ignore').decode().lower()
     return re.sub(r'\s+', ' ', re.sub(r'[^a-z0-9]+', ' ', s)).strip()
 
 
@@ -165,7 +174,7 @@ def query(c):
 
 COUNTRY = {'FR': 'France', 'DE': 'Germany', 'NO': 'Norway', 'US': 'USA', 'FI': 'Finland', 'PL': 'Poland', 'ES': 'Spain',
            'CZ': 'Czech Republic', 'SE': 'Sweden', 'IT': 'Italy', 'GB': 'United Kingdom', 'EE': 'Estonia', 'AT': 'Austria',
-           'BE': 'Belgium', 'NL': 'Netherlands', 'DK': 'Denmark', 'CA': 'Canada'}
+           'BE': 'Belgium', 'NL': 'Netherlands', 'DK': 'Denmark', 'CA': 'Canada', 'UA': 'Ukraine'}
 
 
 def label(url):
