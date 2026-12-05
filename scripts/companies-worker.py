@@ -10,6 +10,9 @@ One pass, inside --minutes:
 2. LEI / Wikidata for companies without a register route (route step, a slice);
 2b. websites for carded companies without one (registers, Wikidata, then a web search, at most 30 a day; EXP-035);
     the ones found are refilled first in step 3, so their products come in the same pass;
+2d. Ukrainian defence media (Defense Express, АрміяInform, «Оборонка»): a few articles not read yet; the companies they
+    name get a defence media signal, new Ukrainian makers become candidates (EXP-036, owner 05.12.2026); step 2c
+    takes them first;
 2c. brand profiles: a few companies without a card from a defence association or exhibition are triangulated
     (website, country, legal entity of the site, products; EXP-036 DESIGN v4, owner 04.12.2026); fills the gaps of
     the base and writes a brand profile (b4p:, not exported to the site yet);
@@ -40,6 +43,7 @@ from collectors.companies import lists as L  # noqa: E402
 from collectors.companies import products as P  # noqa: E402
 from collectors.companies import refresh as F  # noqa: E402
 from collectors.companies import route as Rt  # noqa: E402
+from collectors.companies import ua_media as Um  # noqa: E402
 from collectors.companies import website_finder as Wf  # noqa: E402
 from collectors.companies.pg_store import connect_params  # noqa: E402
 
@@ -64,6 +68,7 @@ def main():
     ap.add_argument('--model', type=int, default=40)
     ap.add_argument('--route', type=int, default=25)
     ap.add_argument('--websites', type=int, default=4, help='companies to look for a website per pass')
+    ap.add_argument('--media', type=int, default=4, help='Ukrainian defence media articles to read per pass (0 = off)')
     ap.add_argument('--brands', type=int, default=3, help='companies to triangulate for a brand profile per pass (0 = off)')
     ap.add_argument('--out', default='cards', help='directory for the export parts')
     ap.add_argument('--hours', type=int, default=3, help='export the cards and news companies changed in the last N hours')
@@ -104,6 +109,14 @@ def main():
                 report['websites'], found = s['outcomes'], s['found']
         except Exception as e:  # noqa: BLE001
             report['websites_error'] = type(e).__name__
+        try:  # 2d. Ukrainian defence media (before 2c: the companies it names are profiled first)
+            if a.media and left() > 10:
+                s = Um.run(conn, ask=Um.free_ask(os.environ), limit=a.media, write=a.write, today=today, log=quiet,
+                           minutes=max(1, min(2.0, left() * 0.12)))
+                report['ua_media'] = {k: s[k] for k in ('articles', 'kept', 'signals', 'created', 'errors')}
+                changed = changed or bool(s.get('created'))
+        except Exception as e:  # noqa: BLE001
+            report['ua_media_error'] = type(e).__name__
         try:  # 2c. brand profiles (a country or a Polish number found here gives step 3 a register route)
             if a.brands and left() > 9:
                 search, products, gate = Bp.tools(os.environ)
