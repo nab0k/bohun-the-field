@@ -1001,5 +1001,14 @@ def main(argv=None):
     result["spent_by_step"] = ledger.steps
     (out_dir / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     print("KB_PILOT_RESULT " + canonical(summary(result, ledger)))
-    return 1 if (result.get("stop") not in (None, "NO_EVENTS_IN_WINDOW")
+    if all_events_failed(result):
+        print("::error::KB_PILOT all %d events failed: no new drafts this run" % len(result["events"]))
+    return 1 if (result.get("stop") not in (None, "NO_EVENTS_IN_WINDOW") or all_events_failed(result)
                  or result.get("mark_error") or any(r.get("publish_error") for r in result["events"])) else 0
+
+
+def all_events_failed(result):
+    """Every event of a non-empty run ended in "error" (05.12: 63 of 63, step still green). An empty window, HOLDs
+    or a single success keep the run green; the steps after the pilot run on !cancelled() either way."""
+    events = result.get("events") or []
+    return bool(events) and all(e.get("outcome") == "error" for e in events)
