@@ -131,5 +131,18 @@ class Triangulate(unittest.TestCase):
         self.assertEqual(T.examine(c, media, 0, **kw)['sources'], ['page:armyrecognition.com'])
 
 
+    def test_list_page_site_must_be_the_name_itself(self):
+        self.assertFalse(T.same_name('Rolls-Royce', 'https://www.rolls-roycemotorcars.com/'))
+        self.assertTrue(T.same_name('Red Cat Holdings Inc.', 'https://www.redcatholdings.com/'))
+
+    def test_member_page_does_not_repeat_the_association_country(self):
+        cadsi = '<p>Viasat Inc. Canada member. Canada Canada</p>'
+        pages = {'https://defenceandsecurity.ca/members/viasat': cadsi}
+        c = {'id': 'co_4', 'name': 'Viasat', 'country': None, 'website': None, 'ids': {}}
+        sig = [{'type': 'association', 'url': 'https://defenceandsecurity.ca/members/viasat'}]
+        row = T.examine(c, sig, 0, opener=opener_for(pages), register=lambda *a: {'decision': 'not_checked'})
+        self.assertIsNone(row['country'])
+
+
 if __name__ == '__main__':
     unittest.main()

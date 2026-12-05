@@ -1,0 +1,36 @@
+"""Brand profile step on its own (EXP-036 DESIGN v4): the dry run before the worker writes, or a manual slice.
+
+Without --write it reads the base and writes nothing; the table of what would be written goes to a JSON file
+(workflow artifact, 3 days), the log shows counts only (public repository).
+"""
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from collectors.companies import brand_step as B  # noqa: E402
+from collectors.companies.pg_store import connect_params  # noqa: E402
+
+
+def main():
+    import psycopg
+    from psycopg.rows import dict_row
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--limit', type=int, default=100)
+    ap.add_argument('--minutes', type=float, default=60)
+    ap.add_argument('--write', action='store_true')
+    ap.add_argument('--out', default='brand-profiles.json')
+    a = ap.parse_args()
+    trace = []
+    with psycopg.connect(**connect_params(), autocommit=True, row_factory=dict_row) as conn:
+        search, products, gate = B.tools(os.environ)
+        s = B.run(conn, search, products, gate, limit=a.limit, write=a.write, minutes=a.minutes, log=lambda *m: None,
+                  trace=trace)
+    Path(a.out).write_text(json.dumps({'summary': s, 'rows': trace}, ensure_ascii=False, indent=1, default=str))
+    print(json.dumps({**s, 'write': a.write, 'no_email': '@' not in json.dumps([t['profile'] for t in trace])}))
+
+
+if __name__ == '__main__':
+    main()

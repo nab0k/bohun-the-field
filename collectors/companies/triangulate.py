@@ -57,6 +57,8 @@ GENERIC = {'tech', 'technology', 'technologies', 'techno', 'system', 'systems', 
 TRADE_MEDIA = ('armyrecognition.', 'army-technology.', 'airforce-technology.', 'naval-technology.', 'janes.',
                'defensenews.', 'defence-industries.', 'militarysystems-tech.', 'shephardmedia.', 'edrmagazine.',
                'europages.', 'kompass.', 'northdata.', 'dnb.com', 'opencorporates.')
+# Hosts of towns and public bodies that a base record sometimes holds as a company's website (dry run 05.12.2026).
+PUBLIC_BODY = ('kommune.', 'gemeinde', 'municipality', 'comune.', 'kunta.', 'kommun.', '.gov.', '.gouv.', 'stadt.')
 _A = re.compile(r'<a\s[^>]*href=["\'](https?://[^"\'\s]+)["\'][^>]*>(.*?)</a>', re.S | re.I)
 
 # Legal entity on the site's legal page: a name ending in a legal form, register numbers by country.
@@ -103,6 +105,12 @@ def looks_like(name, url):
                           or any(w in lab for w in words if len(w) >= 4) or W.domain_is_name({'name': name}, url))
 
 
+def same_name(name, url):
+    """The domain is the company's name, not just carries a word of it ('Red Cat Holdings' -> redcatholdings.com)."""
+    lab, core = W.label(url).replace('-', ''), W.core(name).replace(' ', '')
+    return bool(lab) and len(lab) >= 4 and (lab == core or core.startswith(lab) or W.domain_is_name({'name': name}, url))
+
+
 def member_site(name, raw, page_url):
     """The member's own website on an association member / exhibitor page, or None.
     One-company page: an external link shown as an address (soff, aobp, ads) or a domain like the name.
@@ -120,7 +128,9 @@ def member_site(name, raw, page_url):
         at = raw.lower().find(words[0])
         window = raw[at:at + 1500] if at >= 0 else ''
         near = [(u, t) for u, t in _A.findall(window) if W.own(u) and own_host not in host(u)]
-        return next((W.home(u) for u, _ in near if looks_like(name, u)), None)
+        # a list page names many firms: only a domain that is the company's name itself (dry run 05.12.2026:
+        # «Rolls-Royce» took rolls-roycemotorcars.com)
+        return next((W.home(u) for u, _ in near if same_name(name, u)), None)
     for u, t in links:
         shown = t.lower().removeprefix('http://').removeprefix('https://').removeprefix('www.').rstrip('/')
         if shown and (shown.split('/')[0] == host(u)) or looks_like(name, u):
@@ -281,6 +291,9 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
     row['defence_body'] = bodies[0] if bodies else None
     votes = [('association', DEFENCE_BODIES[b]) for b in bodies[:1] if DEFENCE_BODIES.get(b)]
     sources = [f'association:{b}' for b in bodies]
+    # the pages behind the sources (brand profile claims cite them): association pages, third-party pages, LinkedIn
+    evidence = [{'label': f'association:{body_of(s.get("url"))}', 'url': s['url']} for s in signals
+                if s.get('type') in ('association', 'exhibition') and body_of(s.get('url'))]
     sources += sorted({s['type'] for s in signals if s.get('type') not in ('association', 'exhibition', 'legacy_assessment')})
     if mentions:
         sources.append('news')
@@ -290,6 +303,9 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
 
     # 2. website: base -> association page -> one search
     site, via = (W.home(c['website']), 'base') if c.get('website') else (None, None)
+    if site and (not W.own(site) or any(m in host(site) for m in PUBLIC_BODY)):
+        row['steps']['website'] = f'{site}: a public body, not the company (base)'  # «KONGSBERG» -> kongsberg.kommune.no
+        site, via = None, None
     member_texts = []
     for s in signals:
         if site or not body_of(s.get('url')):
@@ -303,7 +319,11 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
         except Exception as e:  # noqa: BLE001
             row['steps']['association page'] = f'{type(e).__name__}'
     if member_texts:
-        votes.append(('member page', country_words(' '.join(member_texts))))
+        # the member page and the association's home country are one source: CADSI's pages name Canada for every
+        # member (dry run 05.12.2026: Viasat, Parsons, IAI got CA). The page votes only for another country.
+        mp = country_words(' '.join(member_texts))
+        if mp and mp not in {cc for _, cc in votes}:
+            votes.append(('member page', mp))
     page = W.read(site, opener) if site else {}
     if site and not site_names_company(c['name'], page.get('text', '')):
         row['steps']['website'] = f'{site}: name not on the site' if 'text' in page else f'{site}: {page.get("error")}'
@@ -325,6 +345,7 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
         li = linkedin_hit(c['name'], results)
         if li:
             sources.append('linkedin (search result)')
+            evidence.append({'label': 'linkedin (search result)', 'url': li})
     row.update(website=site, website_via=via)
     # a listing on someone else's page (government site, media, register) is an independent source; a «membership»
     # signal that points at the company's own pages is not (trial 03.12.2026: 26 of 100 such)
@@ -339,6 +360,7 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
         if not site and not third_party(s['url']):
             continue
         sources.append(f'page:{h}')
+        evidence.append({'label': f'page:{h}', 'url': s['url']})
 
     # 4. legal entity from the site's legal pages
     legal = legal_entity(page.get('text', ''), c['name']) if site else {'legal_name': None, 'numbers': {}}
@@ -362,9 +384,11 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
             kept = products({**c, 'country': row['country']}, site) or []
         except Exception as e:  # noqa: BLE001
             row['steps']['products'] = type(e).__name__
-    row['products'] = [{'name': p['name'], 'kind': p['kind'], 'specialized': p['specialized'], 'url': p['url']}
-                       for p in kept][:8]
+    row['products'] = [{'name': p['name'], 'kind': p['kind'], 'specialized': p['specialized'], 'url': p['url'],
+                        'quote': p.get('quote')} for p in kept][:8]
     row['sources'] = sources
+    seen = set()
+    row['evidence'] = [e for e in evidence if str(e['url']).startswith('https://') and not (e['url'] in seen or seen.add(e['url']))]
     got = gate({**c, 'country': row['country'], 'website': site}, ident, kept) if gate and \
         ident.get('decision') == 'matched' else None
     row['gate'], row['card_level'] = (got.get('gate'), got.get('level')) if isinstance(got, dict) else (got, None)
