@@ -1,7 +1,8 @@
 name: BOHUN alerts watch (hourly)
 # Owner 05.12 "Оповещение о сбоях" (BOHUN-local EXP-034 DESIGN_ALERTS.md). Every hour: workflow runs and data freshness;
 # one open issue labelled `alert` per problem, closed when it is solved; optional Telegram copy.
-# Reads the Actions API and the base, writes only issues. Public repository: task names, numbers and run links only.
+# Reads the Actions API and the base, writes issues; repairs (owner 05.12 "Ступени 1 и 2", DESIGN_SELF_REPAIR.md):
+# re-runs a failed run once, dispatches a task that did not run, hands a code fault to alerts-autofix.yml. Public repository: task names, numbers and run links only.
 # The relay dispatches it at :50; GitHub's own cron is a late fallback and is not skipped (a double check is harmless).
 on:
   workflow_dispatch:
@@ -14,7 +15,7 @@ on:
     - cron: '55 */2 * * *'
 permissions:
   contents: read
-  actions: read
+  actions: write
   issues: write
 concurrency:
   group: bohun-alerts-watch
@@ -38,7 +39,7 @@ jobs:
           python -m venv "$RUNNER_TEMP/watch"
           "$RUNNER_TEMP/watch/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: 'psycopg[binary]==3.3.6'
       - name: Offline tests
-        run: '"$RUNNER_TEMP/watch/bin/python" -m unittest tests.test_alerts_watch'
+        run: '"$RUNNER_TEMP/watch/bin/python" -m unittest tests.test_alerts_watch tests.test_autofix_guard'
       - name: Watch
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -47,6 +48,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DRILL: ${{ inputs.drill && '--drill' || '' }}
+          AUTOFIX_READY: ${{ (secrets.CLAUDE_CODE_OAUTH_TOKEN != '' || secrets.ANTHROPIC_API_KEY != '') && 'true' || '' }}
         run: |
           set +x
           "$RUNNER_TEMP/watch/bin/python" scripts/alerts-watch.py $DRILL

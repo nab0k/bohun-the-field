@@ -1,0 +1,77 @@
+name: BOHUN alerts autofix
+run-name: autofix #${{ inputs.issue }}
+# Owner 05.12 "Ступени 1 и 2" (BOHUN-local EXP-034 DESIGN_SELF_REPAIR.md). Dispatched by alerts-watch for an alert
+# issue labelled `autofix` (a failure the re-run did not cure): Claude Code reads the failed log and the code, makes a
+# minimal fix with a test, and scripts/autofix-guard.py checks forbidden files, runs offline tests and opens a pull
+# request. Nothing is merged: the owner says the word. Only the Claude key and this run's token reach this job; the
+# Claude step gets no GitHub token and no network tools.
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: 'alert issue number'
+        required: true
+        type: string
+      drill:
+        description: 'drill: the AI writes a diagnosis only, nothing is committed'
+        type: boolean
+        default: false
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: read
+concurrency:
+  group: bohun-alerts-autofix
+  cancel-in-progress: false
+jobs:
+  fix:
+    if: github.repository == 'nab0k/bohun-the-field'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      ISSUE: ${{ inputs.issue }}  # checked to be a number by the guard
+      DRILL: ${{ inputs.drill && '--drill' || '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Pinned test dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/fix"
+          "$RUNNER_TEMP/fix/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: 'psycopg[binary]==3.3.6'
+          "$RUNNER_TEMP/fix/bin/python" -m pip install --disable-pip-version-check 'feedparser==6.0.14' 'trafilatura==2.3.1' \
+            'lingua-language-detector==2.2.0' 'feedsearch-crawler==2.1.8'
+          echo "$RUNNER_TEMP/fix/bin" >> "$GITHUB_PATH"
+      - name: Guard and context
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          READY: ${{ (secrets.CLAUDE_CODE_OAUTH_TOKEN != '' || secrets.ANTHROPIC_API_KEY != '') && 'true' || '' }}
+        run: |
+          if [ "$READY" != "true" ]; then echo "go=false" >> "$GITHUB_OUTPUT"; echo "no Claude key"; exit 0; fi
+          python scripts/autofix-guard.py before --issue "$ISSUE" $DRILL
+      - name: Claude repair (no GitHub token, no network tools)
+        if: steps.guard.outputs.go == 'true'
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          npm install -g --no-fund --no-audit '@anthropic-ai/claude-code@2.1.337'
+          timeout 1500 claude -p "$(cat "$RUNNER_TEMP/autofix/prompt.txt")" \
+            --allowedTools 'Read' 'Edit' 'Write' 'Glob' 'Grep' 'Bash(python3 -m unittest:*)' 'Bash(python3 -I:*)' \
+              'Bash(python -m unittest:*)' 'Bash(git diff:*)' 'Bash(git status:*)' \
+            --disallowedTools 'WebFetch' 'WebSearch' \
+            --max-budget-usd 3 --output-format text > "$RUNNER_TEMP/autofix/claude.txt" || echo "claude exit $?"
+          echo "Claude finished; its answer stays in the work folder, the report goes to the issue."
+      - name: Check, test, pull request
+        if: steps.guard.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.guard.outputs.key }}
+          RUN: ${{ steps.guard.outputs.run }}
+        run: python scripts/autofix-guard.py after --issue "$ISSUE" --key "$KEY" --run "$RUN" $DRILL

@@ -5,6 +5,12 @@ What: every hour (schedule relay at :50, GitHub's own cron as a fallback)
 - workflow runs (GitHub API, read only): two failures in a row, or no success for longer than the task's limit;
   runs skipped by the schedule relay and cancelled runs are neither failures nor successes;
 - data in the base (read only): the newest feed item and YouTube video, the share of failing feed polls.
+Repair (owner 05.12 "надо чтоб автоматически происходила починка", DESIGN_SELF_REPAIR.md):
+- step 1, no AI: a run that failed once is re-run once (failed jobs only, newer than 6 hours); a task that did not run
+  for longer than its limit is dispatched by this watch (same inputs as the schedule relay), once per limit;
+- step 2: a run that failed again after the re-run (or two failed runs in a row) is a code fault: its issue gets the
+  label `autofix` and the workflow alerts-autofix.yml is dispatched (one attempt per issue a day, three a day in all,
+  only with a Claude key); it opens a pull request that waits for the owner's word. Nothing is merged here.
 How: one open GitHub issue labelled `alert` per problem; a changed problem gets a comment, a solved one is closed
 with "восстановлено". GitHub notifies the owner. If TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID exist, the same text
 goes to Telegram. Public repository: issue texts carry task names, numbers and run links only.
@@ -22,20 +28,27 @@ REPO = os.environ.get("GITHUB_REPOSITORY", "nab0k/bohun-the-field")
 API = "https://api.github.com"
 UA = "bohun-alerts-watch/1.0"
 LABEL = "alert"
+AUTOFIX = "autofix"
+AUTOFIX_WORKFLOW = "alerts-autofix.yml"
+AUTOFIX_PER_DAY = 3
+RERUN_HOURS = 6
+BOT = "github-actions[bot]"
+ACTIVE = {"queued", "in_progress", "waiting", "pending", "requested"}
 MARK = "<!-- alert-key: {} -->"
 FAILED = {"failure", "timed_out", "startup_failure"}
 NEUTRAL = {"skipped", "cancelled", "neutral", "action_required", "stale", None, ""}
 
-# (key, workflow file, run-title filter or None, hours without success, name for the owner)
+# (key, workflow file, run-title filter or None, hours without success, name for the owner, dispatch inputs or None
+# when the watch must not repair it). The inputs are the schedule relay's (cloudflare/schedule-relay/relay.mjs).
 TASKS = [
-    ("feed-main", "feed-collect.yml", "main", 3, "сбор лент"),
-    ("feed-busy", "feed-collect.yml", "busy", 2, "частые ленты"),
-    ("source-search", "source-search-daily.yml", None, 26, "поиск источников"),
-    ("kb-daily", "kb-daily.yml", None, 17, "синтезы (kb-daily)"),
-    ("ted", "ted-daily.yml", None, 26, "закупки TED"),
-    ("openalex", "research-openalex.yml", None, 26, "исследования OpenAlex"),
-    ("grants-us", "opportunities-grants-us.yml", None, 26, "гранты США"),
-    ("inoreader", "inoreader-cloud.yml", None, 6, "Inoreader"),
+    ("feed-main", "feed-collect.yml", "main", 3, "сбор лент", {"mode": "write"}),
+    ("feed-busy", "feed-collect.yml", "busy", 2, "частые ленты", {"mode": "write", "busy": "true"}),
+    ("source-search", "source-search-daily.yml", None, 26, "поиск источников", {"dry_run": "false"}),
+    ("kb-daily", "kb-daily.yml", None, 17, "синтезы (kb-daily)", {}),
+    ("ted", "ted-daily.yml", None, 26, "закупки TED", {}),
+    ("openalex", "research-openalex.yml", None, 26, "исследования OpenAlex", {}),
+    ("grants-us", "opportunities-grants-us.yml", None, 26, "гранты США", {}),
+    ("inoreader", "inoreader-cloud.yml", None, 6, "Inoreader", None),  # pinned coordinator: never repaired here
 ]
 
 DATA_SQL = {
@@ -80,16 +93,45 @@ def run_problem(runs, now, hours, name):
     return None
 
 
+def by_bot(run):
+    return run.get("event") == "workflow_dispatch" and (run.get("triggering_actor") or {}).get("login") == BOT
+
+
+def decide(runs, now, hours, name, repairable=True):
+    """runs newest first -> (action, problem). action: ("rerun", run) | ("dispatch",) | None.
+    problem: (title, detail, autofix) or None; autofix marks a code fault (a failure the re-run did not cure)."""
+    done = [r for r in runs if r.get("status") == "completed" and r.get("conclusion") not in NEUTRAL]
+    active = any(r.get("status") in ACTIVE for r in runs)
+    newest = done[0] if done else None
+    failed = newest is not None and newest["conclusion"] in FAILED
+    if (repairable and failed and int(newest.get("run_attempt") or 1) == 1 and not active
+            and (now - when(newest["created_at"])).total_seconds() < RERUN_HOURS * 3600):
+        return ("rerun", newest), None
+    p = run_problem(runs, now, hours, name)
+    if failed and int(newest.get("run_attempt") or 1) >= 2 and p is None:
+        p = (f"Сбой: {name} — упал и после перезапуска", f"Запуск: {newest['html_url']}")
+    if p is None:
+        return None, None
+    if failed:
+        return None, (*p, repairable)
+    # no success for too long, and the last finished run did not fail: the task was not started
+    window = dt.timedelta(hours=hours)
+    tried = any(by_bot(r) and now - when(r["created_at"]) < window for r in runs)
+    if repairable and not active and not tried:
+        return ("dispatch",), None
+    return None, (*p, False)
+
+
 def data_problems(values):
     out = {}
     for key, (limit, name) in DATA_LIMITS.items():
         v = values.get(key)
         if v is not None and v > limit:
-            out["data-" + key] = (f"Сбой: {name} — нет новых {v:.0f} ч", f"Порог: {limit} ч (данные в базе).")
+            out["data-" + key] = (f"Сбой: {name} — нет новых {v:.0f} ч", f"Порог: {limit} ч (данные в базе).", False)
     share = values.get("poll_error_share")
     if share is not None and share > ERROR_SHARE:
         out["data-poll-errors"] = (f"Сбой: ошибки опроса лент — {share:.0%} за 6 ч",
-                                   f"Порог: {ERROR_SHARE:.0%} опросов с ошибкой (без закрытых robots).")
+                                   f"Порог: {ERROR_SHARE:.0%} опросов с ошибкой (без закрытых robots).", False)
     return out
 
 
@@ -104,19 +146,44 @@ def key_of(issue):
 
 
 def plan(problems, open_issues):
-    """-> list of actions: ("open", key, title, detail) | ("update", issue, title, detail) | ("close", issue)."""
+    """problems: key -> (title, detail[, autofix]).
+    -> list of actions: ("open", key, title, detail, autofix) | ("update", issue, title, detail, autofix) |
+    ("close", issue). An issue whose problem became a code fault is updated to get the autofix label."""
     by_key = {key_of(i): i for i in open_issues if key_of(i)}
     acts = []
-    for key, (title, detail) in sorted(problems.items()):
+    for key, value in sorted(problems.items()):
+        title, detail, fix = (*value, False)[:3]
         issue = by_key.get(key)
         if issue is None:
-            acts.append(("open", key, title, detail))
-        elif issue.get("title") != title:
-            acts.append(("update", issue, title, detail))
+            acts.append(("open", key, title, detail, fix))
+        elif issue.get("title") != title or (fix and not has_label(issue, AUTOFIX)):
+            acts.append(("update", issue, title, detail, fix))
     for key, issue in sorted(by_key.items()):
         if key not in problems:
             acts.append(("close", issue))
     return acts
+
+
+def has_label(issue, name):
+    return any((lb.get("name") if isinstance(lb, dict) else lb) == name for lb in issue.get("labels") or [])
+
+
+def autofix_due(issues, autofix_runs, now, ready):
+    """-> issue numbers to hand to the AI: labelled autofix, no attempt on that issue for a day, at most
+    AUTOFIX_PER_DAY attempts a day in all, and only when a Claude key exists."""
+    if not ready:
+        return []
+    day = [r for r in autofix_runs if now - when(r["created_at"]) < dt.timedelta(days=1)]
+    tried = {r.get("display_title") for r in day}
+    room = AUTOFIX_PER_DAY - len(day)
+    out = []
+    for i in sorted(issues, key=lambda i: i["number"]):
+        if room <= 0:
+            break
+        if has_label(i, AUTOFIX) and f"autofix #{i['number']}" not in tried:
+            out.append(i["number"])
+            room -= 1
+    return out
 
 
 class GitHub:
@@ -141,14 +208,20 @@ class GitHub:
             runs = named or runs
         return runs
 
+    def rerun(self, run):
+        self.call("POST", f"/repos/{REPO}/actions/runs/{run['id']}/rerun-failed-jobs")
+
+    def dispatch(self, workflow, inputs=None):
+        self.call("POST", f"/repos/{REPO}/actions/workflows/{workflow}/dispatches",
+                  {"ref": "main", **({"inputs": inputs} if inputs else {})})
+
     def open_alerts(self):
         return [i for i in self.call("GET", f"/repos/{REPO}/issues?state=open&labels={LABEL}&per_page=100")
                 if "pull_request" not in i]
 
-    def ensure_label(self):
+    def ensure_label(self, name=LABEL, color="d73a4a", text="Сбой автономного контура (alerts-watch)"):
         try:
-            self.call("POST", f"/repos/{REPO}/labels", {"name": LABEL, "color": "d73a4a",
-                                                        "description": "Сбой автономного контура (alerts-watch)"})
+            self.call("POST", f"/repos/{REPO}/labels", {"name": name, "color": color, "description": text})
         except urllib.error.HTTPError as exc:
             if exc.code != 422:  # 422: the label exists
                 raise
@@ -172,14 +245,16 @@ def apply(gh, acts, notify=telegram):
     done = []
     for act in acts:
         if act[0] == "open":
-            _, key, title, detail = act
-            gh.call("POST", f"/repos/{REPO}/issues", {"title": title, "labels": [LABEL],
+            _, key, title, detail, fix = act
+            gh.call("POST", f"/repos/{REPO}/issues", {"title": title, "labels": [LABEL] + ([AUTOFIX] if fix else []),
                                                       "body": f"{detail}\n\n{MARK.format(key)}"})
             notify(f"BOHUN: {title}\n{detail}")
         elif act[0] == "update":
-            _, issue, title, detail = act
+            _, issue, title, detail, fix = act
             gh.call("PATCH", f"/repos/{REPO}/issues/{issue['number']}", {"title": title})
             gh.call("POST", f"/repos/{REPO}/issues/{issue['number']}/comments", {"body": f"{title}\n\n{detail}"})
+            if fix and not has_label(issue, AUTOFIX):
+                gh.call("POST", f"/repos/{REPO}/issues/{issue['number']}/labels", {"labels": [AUTOFIX]})
         else:
             _, issue = act
             gh.call("POST", f"/repos/{REPO}/issues/{issue['number']}/comments", {"body": "Восстановлено."})
@@ -208,13 +283,22 @@ def main(argv=None):
     a = ap.parse_args(argv)
     now = dt.datetime.now(dt.timezone.utc)
     gh = GitHub(os.environ["GITHUB_TOKEN"])
-    problems, checked = {}, []
+    problems, checked, repaired = {}, [], []
     paused = os.environ.get("INOREADER_CUTOVER_PAUSED") == "true"
-    for key, workflow, title, hours, name in TASKS:
+    for key, workflow, title, hours, name, inputs in TASKS:
         if key == "inoreader" and paused:
             continue
-        p = run_problem(gh.runs(workflow, title), now, hours, name)
+        action, p = decide(gh.runs(workflow, title), now, hours, name, repairable=inputs is not None)
         checked.append(key)
+        try:
+            if action and action[0] == "rerun":
+                gh.rerun(action[1])
+                repaired.append(f"rerun:{key}")
+            elif action:
+                gh.dispatch(workflow, inputs)
+                repaired.append(f"dispatch:{key}")
+        except urllib.error.HTTPError as exc:  # a refused repair is reported, never retried in a loop
+            p = (f"Сбой: {name} — автопочинка отклонена GitHub ({exc.code})", "Перезапуск или запуск не принят.", False)
         if p:
             problems[key] = p
     try:
@@ -225,8 +309,14 @@ def main(argv=None):
     if a.drill:
         problems["drill"] = ("Проверка оповещения (учебная)", "Учебная тревога: следующий обычный запуск её закроет.")
     gh.ensure_label()
+    gh.ensure_label(AUTOFIX, "5319e7", "Починка ИИ: PR ждёт слова владельца (alerts-autofix)")
     done = apply(gh, plan(problems, gh.open_alerts()))
-    print(json.dumps({"checked": checked, "problems": sorted(problems), "actions": done}))
+    ready = os.environ.get("AUTOFIX_READY") == "true"
+    handed = autofix_due(gh.open_alerts(), gh.runs(AUTOFIX_WORKFLOW) if ready else [], now, ready)
+    for number in handed:
+        gh.dispatch(AUTOFIX_WORKFLOW, {"issue": str(number)})
+    print(json.dumps({"checked": checked, "problems": sorted(problems), "repaired": repaired, "actions": done,
+                      "autofix": handed}))
 
 
 if __name__ == "__main__":
