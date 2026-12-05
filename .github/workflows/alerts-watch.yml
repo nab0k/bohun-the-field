@@ -1,0 +1,52 @@
+name: BOHUN alerts watch (hourly)
+# Owner 05.12 "Оповещение о сбоях" (BOHUN-local EXP-034 DESIGN_ALERTS.md). Every hour: workflow runs and data freshness;
+# one open issue labelled `alert` per problem, closed when it is solved; optional Telegram copy.
+# Reads the Actions API and the base, writes only issues. Public repository: task names, numbers and run links only.
+# The relay dispatches it at :50; GitHub's own cron is a late fallback and is not skipped (a double check is harmless).
+on:
+  workflow_dispatch:
+    inputs:
+      drill:
+        description: 'add a test alert (the next ordinary run closes it)'
+        type: boolean
+        default: false
+  schedule:
+    - cron: '55 */2 * * *'
+permissions:
+  contents: read
+  actions: read
+  issues: write
+concurrency:
+  group: bohun-alerts-watch
+  cancel-in-progress: false
+jobs:
+  watch:
+    if: github.repository == 'nab0k/bohun-the-field'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Pinned PostgreSQL driver
+        run: |
+          python -m venv "$RUNNER_TEMP/watch"
+          "$RUNNER_TEMP/watch/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: 'psycopg[binary]==3.3.6'
+      - name: Offline tests
+        run: '"$RUNNER_TEMP/watch/bin/python" -m unittest tests.test_alerts_watch'
+      - name: Watch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          INOREADER_CUTOVER_PAUSED: ${{ vars.INOREADER_CUTOVER_PAUSED }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DRILL: ${{ inputs.drill && '--drill' || '' }}
+        run: |
+          set +x
+          "$RUNNER_TEMP/watch/bin/python" scripts/alerts-watch.py $DRILL

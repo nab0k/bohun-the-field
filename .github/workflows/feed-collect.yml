@@ -2,6 +2,7 @@ name: BOHUN feed collector (A4SC-05, shadow)
 # D-20261120-A4SC-FEED-COLLECTOR: feeds of the sources accepted by the A1SD search, read directly (no Inoreader).
 # Stage 1 (shadow): writes only source_discovery.feed_poll / feed_items_shadow; product tables are only read.
 # Manual for the shadow day; the schedule relay is added after it. Public repository: counts only.
+run-name: ${{ inputs.busy && 'busy' || 'main' }} feed collection (${{ inputs.mode || 'shadow' }})
 on:
   workflow_dispatch:
     inputs:

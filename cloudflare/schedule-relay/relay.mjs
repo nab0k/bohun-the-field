@@ -18,6 +18,8 @@ export function jobs(env = {}) {
   for (let h = 0; h < 24; h += 2) feeds.push(`${String(h).padStart(2, "0")}:25`);
   const worker = [];
   for (let h = 0; h < 24; h++) for (const m of ["03", "23", "43"]) worker.push(`${String(h).padStart(2, "0")}:${m}`);
+  const watch = [];
+  for (let h = 0; h < 24; h++) watch.push(`${String(h).padStart(2, "0")}:50`);
   const busy = [];
   for (let h = 0; h < 24; h++) busy.push(`${String(h).padStart(2, "0")}:10`, `${String(h).padStart(2, "0")}:40`);
   return [
@@ -30,6 +32,8 @@ export function jobs(env = {}) {
     {workflow: "feed-collect.yml", at: feeds, inputs: {mode: "write"}},
     // A4SC-06 (owner 21.11 "опрашивать частые ленты чаще"): the busy feeds every 30 minutes, between the main runs
     {workflow: "feed-collect.yml", at: busy, inputs: {mode: "write", busy: "true"}},
+    // owner 05.12 "Оповещение о сбоях": the hourly watch over runs and data, at :50
+    {workflow: "alerts-watch.yml", at: watch},
     // B4CE-04 step 3.5 (owner 23.11 "Да, разберись"): nightly company cards; the workflow still checks
     // COMPANIES_AUTOFILL_ENABLED for relay runs, so switching the variable off stops it
     // B4CE-04 (owner 23.11 "Да, делай"): LEI and Wikidata for companies without a register route, before the autofill
