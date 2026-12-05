@@ -160,5 +160,56 @@ class Triangulate(unittest.TestCase):
         self.assertEqual(W.query({'name': 'SkyFall', 'country': 'UA'}), 'SkyFall Ukraine')
 
 
+class SiteSearchUkraine(unittest.TestCase):
+    """Real answers of the dry run 05.12.2026 (run 47526028732)."""
+    def test_own_site_found_fifth_comes_first(self):
+        from collectors.companies import website_finder as W
+        c = {'name': 'УкрАрмоТех', 'country': 'UA'}
+        hits = [{'url': u} for u in ('https://civilarmor.com.ua/about/en', 'https://www.linkedin.com/company/ukr-armo-tech',
+                                     'https://gyurza.com.ua/pro-kompaniyu', 'https://from-ua.org/uk/x.html',
+                                     'https://www.ukrarmo.tech/en/about-us')]
+        self.assertEqual(W.candidates(hits, c, n=3)[0], 'https://www.ukrarmo.tech/')
+        self.assertFalse(W.resembles(c, 'https://gyurza.com.ua/'))
+        self.assertFalse(W.own('https://www.euroquity.com/en/company/farsight-vision'))
+
+    def test_glued_name_written_in_parts(self):
+        from collectors.companies import triangulate as T
+        self.assertTrue(T.site_names_company('УкрАрмоТех', 'Компанія УКР АРМО ТЕХ виробляє бронеавтомобілі'))
+        self.assertFalse(T.site_names_company('УкрАрмоТех', 'Укр армо — сайт про техніку'))
+        self.assertFalse(T.site_names_company('Varta', 'var ta'))  # names under 6 letters stay strict
+
+    def test_second_query_when_only_news(self):
+        from collectors.companies import triangulate as T
+        asked = []
+
+        def search(q):
+            asked.append(q)
+            if 'official website' in q:
+                return [{'url': 'https://teneta.com.ua/'}]
+            return [{'url': 'https://united24media.com/latest-news/x'}, {'url': 'https://www.linkedin.com/company/teneta-defence'}]
+
+        def offline(*a, **k):
+            raise OSError('offline')
+        row = T.examine({'id': 'co_t', 'name': 'TENETA', 'country': 'UA'}, [], 1, search=search, opener=offline,
+                        budget={'left': 2})
+        self.assertEqual(len(asked), 2)
+        self.assertEqual(row['steps']['second_query'], 1)
+        self.assertIn('https://teneta.com.ua/: ', ' '.join(row['steps']['candidates']))
+
+    def test_no_second_query_when_the_site_is_there(self):
+        from collectors.companies import triangulate as T
+        asked = []
+
+        def search(q):
+            asked.append(q)
+            return [{'url': 'https://www.scopa.industries'}]
+
+        def offline(*a, **k):
+            raise OSError('offline')
+        T.examine({'id': 'co_s', 'name': 'Scopa Industries', 'country': 'UA'}, [], 1, search=search, opener=offline,
+                  budget={'left': 2})
+        self.assertEqual(len(asked), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

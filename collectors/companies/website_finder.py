@@ -34,6 +34,8 @@ NOT_OWN = ('linkedin.', 'wikipedia.', 'wikidata.', 'facebook.', 'twitter.', 'x.c
            'gleif.', 'lei-lookup', 'leilex', 'rocketreach.', 'apollo.io', 'pitchbook.', 'owler.', 'craft.co',
            # probe 25.11: search answers that were never a company's own site
            'tavily.com', 'leadiq.', 'tracxn.', 'gabin.ai', 'aeodirectory.', 'globaldata.', 'govtribe.', 'investing.',
+           # dry run 05.12.2026 (Ukrainian companies): directories and startup databases
+           'euroquity.', 'dealroom.', 'startupintros.', 'b2match.', 'battlepolicy.', 'drone-directory.', 'robotwar.',
            'yahoo.', 'devex.', 'railmarket.', 'satcatalog.', 'topograph.', 'cleat.ai', 'lightsource.ai',
            'usinenouvelle.', 'gunsweek.', 'spartanat.', 'jth.info', 'interconnect-wiring.', 'maps.apple', 'apple.com',
            'dnb.', 'signalhire.', 'cbinsights.', 'growjo.', 'zippia.', 'comparably.', 'datanyze.', 'theorg.',
@@ -189,8 +191,17 @@ def domain_is_name(c, url):
     return bool(n) and label(url).replace('-', '') == n.replace(' ', '')
 
 
+def resembles(c, url):
+    """The domain carries a word of the name, or is itself a piece of the name: 'УкрАрмоТех' -> ukrarmo.tech
+    (dry run 05.12.2026: the site came fifth and fell off the three candidates)."""
+    n = core(c.get('legal_name') or c['name'])
+    lab = label(url).replace('-', '')
+    words = [w for w in n.split() if len(w) >= 3]
+    return any(w in lab for w in words) or (len(lab) >= 4 and lab in n.replace(' ', ''))
+
+
 def candidates(results, c=None, n=5):
-    """Own-looking home pages, those whose domain carries a word of the name first (probe 25.11: search put
+    """Own-looking home pages, those whose domain resembles the name first (probe 25.11: search put
     directories before the company's site)."""
     out = []
     for r in results:
@@ -198,8 +209,7 @@ def candidates(results, c=None, n=5):
         if h and own(h) and h not in out:
             out.append(h)
     if c:
-        words = [w for w in core(c.get('legal_name') or c['name']).split() if len(w) >= 3]
-        out.sort(key=lambda h: 0 if any(w in label(h).replace('-', '') for w in words) else 1)
+        out.sort(key=lambda h: 0 if resembles(c, h) else 1)
     return out[:n]
 
 

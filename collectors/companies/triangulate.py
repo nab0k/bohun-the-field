@@ -146,7 +146,18 @@ def site_names_company(name, text):
     core = W.core(name)
     words = name_words(name)
     return bool(core) and (f' {core} ' in t or (len(words) >= 2 and all(f' {w} ' in t for w in words[:2]))
-                           or (len(words) == 1 and core == words[0] and len(core) >= 4 and f' {core} ' in t))
+                           or (len(words) == 1 and core == words[0] and len(core) >= 4 and f' {core} ' in t)
+                           or _spaced(core, t))
+
+
+def _spaced(core, t):
+    """A glued name the site writes in parts: «УкрАрмоТех» as «Укр Армо Тех» (dry run 05.12.2026). Only whole
+    neighbouring words of the text, two or three of them, joined back to the name; names of 6+ letters."""
+    glued = core.replace(' ', '')
+    if len(glued) < 6:
+        return False
+    tok = t.split()
+    return any(''.join(tok[i:i + k]) == glued for k in (2, 3) for i in range(len(tok) - k + 1))
 
 
 def legal_entity(text, name=''):
@@ -337,11 +348,21 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
         budget['searches'] = budget.get('searches', 0) + 1
         try:
             results = search(W.query(c)) or []
+            # news and directories only: one more query for the company's own site (dry run 05.12.2026: 9 of 10
+            # Ukrainian companies had no own site among the first five answers)
+            if not any(W.own(r.get('url') or '') and W.resembles(c, r.get('url') or '') for r in results) \
+                    and budget.get('left', 0) > 0:
+                budget['left'] -= 1
+                budget['searches'] = budget.get('searches', 0) + 1
+                more = search(f'"{c.get("legal_name") or c["name"]}" official website') or []
+                row['steps']['second_query'] = len(more)
+                seen = {x.get('url') for x in results}
+                results = results + [r for r in more if r.get('url') not in seen]
         except Exception as e:  # noqa: BLE001
             row['steps']['search'] = type(e).__name__
         # what the search gave and why each home page was refused: the dry run shows where the site is lost
         # (05.12.2026: 9 of 10 Ukrainian companies got no site in GitHub, with no trace of the reason)
-        row['steps']['search_hits'] = [r.get('url') for r in results][:5]
+        row['steps']['search_hits'] = [r.get('url') for r in results][:10]
         tried = row['steps']['candidates'] = []
         for h in W.candidates(results, c, n=3):
             p = W.read(h, opener)
