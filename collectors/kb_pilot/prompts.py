@@ -15,8 +15,9 @@ GROUP_SYSTEM = """You prepare defence-industry news for analysis. You receive nu
    "Galileo Second Generation"), not the headline.
 4. topic: the closest slug from topics, or "other".
 5. kind: "event" when the items report a concrete real-world step: a decision, budget, tender, contract, order,
-   delivery, test, launch, deployment, merger, appointment or an incident involving armed forces or the defence
-   industry. "analysis" when they are an opinion piece, essay, explainer, study, survey or trend article without
+   delivery, test, launch, deployment, merger, appointment, a military operation or strike, or an incident involving
+   armed forces or the defence industry. A plan, selection, request, offer or negotiation to buy, sell or build
+   something is an event even when it is reported as possible or under consideration. "analysis" when they are an opinion piece, essay, explainer, study, survey or trend article without
    such a step. "off_topic" when they are not about defence, security forces or the defence industry. When unsure,
    "event".
 Use only the given text; do not add facts."""

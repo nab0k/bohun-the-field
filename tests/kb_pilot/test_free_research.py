@@ -48,7 +48,7 @@ class SearchTest(unittest.TestCase):
             if "exa" in url:
                 return {"results": [{"url": "https://a", "title": "A", "text": "t" * 5000}, {"title": "no url"}]}
             return {"results": [{"url": "https://b", "title": "B", "content": "c"}]}
-        self.assertEqual(exa("k", "q", t), [{"uri": "https://a", "title": "A", "text": "t" * 1200}])
+        self.assertEqual(exa("k", "q", t), [{"uri": "https://a", "title": "A", "text": "t" * free_research.SNIPPET}])
         self.assertEqual(tavily("k", "q", t), [{"uri": "https://b", "title": "B", "text": "c"}])
         self.assertEqual(seen[0][1], ["x-api-key"])
         self.assertEqual(seen[1][1], ["Authorization"])
@@ -225,3 +225,26 @@ class SkipKindTest(unittest.TestCase):
             result, calls, free_t = self.run_kind(kind)
             self.assertEqual(len(calls), len(result["events"]))
             self.assertTrue(all("not_an_event" not in (e.get("reasons") or []) for e in result["events"]))
+
+
+class ResearchDatesTest(unittest.TestCase):
+    """08.12.2026: search found the history, but research carried ~2 dated steps from it (3 are needed)."""
+
+    def test_pages_give_the_model_more_text(self):
+        self.assertGreaterEqual(free_research.SNIPPET, 3000)
+        seen = []
+
+        def t(url, headers, body):
+            seen.append(body)
+            return {"results": [{"url": "https://a", "title": "A", "text": "t" * 9000}]}
+        self.assertEqual(len(exa("k", "q", t)[0]["text"]), free_research.SNIPPET)
+        self.assertEqual(seen[0]["contents"]["text"]["maxCharacters"], free_research.SNIPPET)
+
+    def test_research_asks_for_every_dated_step(self):
+        self.assertIn("EVERY earlier dated step", free_research.FREE_RESEARCH_SYSTEM)
+        self.assertIn("do not stop at one or two", free_research.FREE_RESEARCH_SYSTEM)
+
+    def test_procurement_plans_and_operations_are_events(self):
+        from collectors.kb_pilot.prompts import GROUP_SYSTEM
+        self.assertIn("is an event even when it is reported as possible", GROUP_SYSTEM)
+        self.assertIn("military operation or strike", GROUP_SYSTEM)
