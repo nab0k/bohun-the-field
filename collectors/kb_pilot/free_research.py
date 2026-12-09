@@ -20,7 +20,7 @@ from .prompts import RESEARCH_SCHEMA
 EXA_URL = "https://api.exa.ai/search"
 TAVILY_URL = "https://api.tavily.com/search"
 RESULTS = 5
-SNIPPET = 1200
+SNIPPET = 3000            # 08.12: with 1200 characters a page gave the model ~2 dated steps on average
 DEFAULT_CAP = 20          # searches per run; two runs a day stay inside the free quotas (D2RC-01)
 
 FREE_RESEARCH_SYSTEM = """You are the research desk of a defence-industry analysis service (BD, procurement, supply
@@ -30,6 +30,11 @@ its topic chronology with the status of money, the policy behind it, and the sup
 You do not search the web yourself. You receive the news, items from our own archive, and numbered web sources found
 for this event (url, title, text). Use ONLY these; do not answer from memory. Prefer primary sources (governments,
 parliaments, the EU, NATO, procurement and export notices, company press releases) over media.
+
+Timeline: list EVERY earlier dated step of the same programme or topic that any source states - contracts,
+orders, approvals, budgets, tenders, selections, deliveries, tests, launches - from the web sources, our archive
+and the news itself, oldest first, up to 15. Each step is one row with the date its source gives. Three or more
+dated steps are needed for an analysis; do not stop at one or two when the sources state more.
 
 Rules:
 - Every timeline, supply_chain and restrictions row and every document must name where it comes from: source_url is
