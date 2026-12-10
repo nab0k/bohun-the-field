@@ -160,5 +160,99 @@ class UaMedia(unittest.TestCase):
         self.assertEqual((s['errors'], s['created']), (1, 0))
 
 
+class Militarnyi(unittest.TestCase):
+    """«Мілітарний» (10.12.2026): one request a pass, 100 s apart (robots.txt Crawl-delay)."""
+    LIST = ('<a href="https://militarnyi.com/uk/news/general-chereshnya-vyviv-na-rynok-hmarynka/">'
+            '<img src="x.jpg" alt="«Генерал Черешня» вивів на ринок ударний БпЛА «Хмаринка»"></a>'
+            '<a href="https://militarnyi.com/uk/news/general-chereshnya-vyviv-na-rynok-hmarynka/">«Генерал Черешня» вивів на ринок</a>'
+            '<a href="https://militarnyi.com/uk/news/rf-zayavyly-pro-vtratu-vijskovogo-litaka/">РФ заявили про втрату літака</a>'
+            '<a href="https://militarnyi.com/uk/news/feed/">RSS</a>')
+    ROBOTS = 'User-agent: *\nDisallow: /wp-admin/\nDisallow: /*?page=\nCrawl-delay: 100\n'
+    ART = 'https://militarnyi.com/uk/news/general-chereshnya-vyviv-na-rynok-hmarynka/'
+
+    def pages(self, robots=None):
+        asked = []
+
+        def opener(req, timeout=None):
+            url = req.full_url if hasattr(req, 'full_url') else req
+            asked.append(url)
+            body = {U.MIL_ROBOTS: robots or self.ROBOTS, U.MIL_NEWS: self.LIST, self.ART: PAGE,
+                    U.MIL_NEWS + 'page/2/': '<html></html>'}.get(url)
+            if body is None:
+                raise OSError('not found ' + url)
+            r = Resp(body, url)
+            r.headers = {'Content-Type': 'text/plain' if url.endswith('.txt') else 'text/html'}
+            return r
+        return opener, asked
+
+    def test_list_titles_and_wanted(self):
+        items = U.mil_listing(self.LIST)
+        self.assertEqual([u for u, _ in items], [self.ART, 'https://militarnyi.com/uk/news/rf-zayavyly-pro-vtratu-vijskovogo-litaka/'])
+        self.assertTrue(U.mil_wanted(items[0][1]))
+        self.assertFalse(U.mil_wanted(items[1][1]))
+
+    def test_one_request_a_step_and_the_delay(self):
+        from datetime import date
+        opener, asked = self.pages()
+        day = date(2026, 12, 10)
+        s, art, note = U.mil_step({}, opener, day, 1000, lambda urls: set())
+        self.assertEqual((note, len(asked), s['delay']), ('robots', 1, 100))
+        s, art, note = U.mil_step(s, opener, day, 1050, lambda urls: set())
+        self.assertEqual((note, len(asked)), ('wait', 1))  # 50 s later: nothing
+        s, art, note = U.mil_step(s, opener, day, 1100, lambda urls: set())
+        self.assertEqual((note, s['queue'], len(asked)), ('list 1: 2 items, 1 to read', [self.ART], 2))
+        s, art, note = U.mil_step(s, opener, day, 1200, lambda urls: set())
+        self.assertEqual((note, art[0], s['queue'], len(asked)), ('article', self.ART, [], 3))
+        s, art, note = U.mil_step(s, opener, day, 1300, lambda urls: set())
+        self.assertEqual((note, s['page'], s.get('done')), ('list 2: 0 items, 0 to read', 3, True))
+        s, art, note = U.mil_step(s, opener, day, 1400, lambda urls: set())
+        self.assertEqual((note, len(asked)), ('archive read', 4))
+
+    def test_icon_paths_are_not_paragraphs(self):
+        raw = ('<svg><path d="M1 2"></path></svg><nav>Новини Статті Блоги Відеоконтент Спецпроекти Про нас Альянс</nav>'
+               '<p>Українська компанія «Генерал Черешня» кодифікувала ударний безпілотник «Хмаринка».</p>')
+        self.assertTrue(U.article_text(raw)[1].startswith('Українська компанія'))
+
+    def test_run_reads_the_queued_article_once_and_keeps_the_state(self):
+        import json as J
+        from datetime import date
+        state = {'last': 0, 'delay': 100, 'robots_day': '2026-12-10', 'robots_ok': True, 'fresh_day': '2026-12-10',
+                 'queue': [self.ART]}
+
+        class C(Conn):
+            def execute(c, sql, params=None):
+                if sql == U.MIL_STATE_SQL:
+                    c.done.append((sql, params))
+                    return type('R', (), {'fetchone': lambda s: {'cursor': J.dumps(state)}, 'fetchall': lambda s: []})()
+                return Conn.execute(c, sql, params)
+        opener, asked = self.pages()
+        conn = C()
+        pages = dict(zip([U.RSS[0], U.SITEMAP_INDEX], ['<rss></rss>', '<x/>']))
+        base = opener_for(pages)
+
+        def both(req, timeout=None):
+            url = req.full_url if hasattr(req, 'full_url') else req
+            return opener(req, timeout) if 'militarnyi' in url else base(req, timeout)
+        s = U.run(conn, ask=lambda p: ANSWER, opener=both, write=True, today=date(2026, 12, 10), log=lambda *a: None,
+                  clock=lambda: 10_000)
+        self.assertEqual(s['sources']['militarnyi'], ['article'])
+        self.assertEqual([u for u in asked if 'militarnyi' in u], [self.ART])  # no robots.txt again, no retry
+        saved = [J.loads(p['cursor']) for q, p in conn.done if q == U.SET_MIL_SQL]
+        self.assertEqual((saved[0]['queue'], saved[0]['last']), ([], 10_000))
+        self.assertTrue(any(q == U.READ_SQL and p['host'] == 'militarnyi.com' for q, p in conn.done))
+
+    def test_read_articles_are_not_queued_and_closed_robots_stop(self):
+        from datetime import date
+        opener, asked = self.pages()
+        s = {'last': 0, 'delay': 100, 'robots_day': '2026-12-10', 'robots_ok': True}
+        s, _, _ = U.mil_step(s, opener, date(2026, 12, 10), 500, lambda urls: set(urls))
+        self.assertEqual(s['queue'], [])
+        opener, asked = self.pages(robots='User-agent: *\nDisallow: /\n')
+        s, _, note = U.mil_step({}, opener, date(2026, 12, 10), 500, lambda urls: set())
+        self.assertEqual(note, 'robots: closed')
+        s, _, note = U.mil_step(s, opener, date(2026, 12, 10), 700, lambda urls: set())
+        self.assertEqual((note, len(asked)), ('robots: closed', 1))
+
+
 if __name__ == '__main__':
     unittest.main()

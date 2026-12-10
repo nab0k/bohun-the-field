@@ -9,6 +9,10 @@ on:
       limit:
         description: 'Articles'
         default: '40'
+      mil_steps:
+        description: 'Requests to «Мілітарний», 100 s apart (robots, list page or article)'
+        required: false
+        default: '1'
       write:
         description: 'Write to the base'
         type: boolean
@@ -39,8 +43,9 @@ jobs:
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
           LIMIT: ${{ github.event.inputs.limit || '40' }}
           WRITE: ${{ github.event.inputs.write }}
+          MIL_STEPS: ${{ github.event.inputs.mil_steps || '1' }}
         run: |
-          args=(--limit "$LIMIT" --minutes 40)
+          args=(--limit "$LIMIT" --minutes 40 --mil-steps "$MIL_STEPS")
           if [ "$WRITE" = "true" ]; then args+=(--write); fi
           python scripts/companies-ua-media.py "${args[@]}"
       - uses: actions/upload-artifact@v4
