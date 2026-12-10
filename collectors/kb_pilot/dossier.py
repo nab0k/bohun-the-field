@@ -30,7 +30,10 @@ GENERIC = {"other", "others", "unknown", "none", "n a", "na", "programme", "prog
            "army", "navy", "air force", "military", "armed forces", "industry", "partners", "customer", "customers",
            "the company", "it", "they", "we", "supplier", "suppliers", "manufacturer", "country", "countries",
            # C3-08: a model term matched this node and gave nine unrelated events one foreign dossier
-           "technology programme", "technology program"}
+           "technology programme", "technology program",
+           # C4SW-02: "core defence" and topic slugs ("uncrewed-systems") gathered foreign rows of many stories and gave
+           # them to every event of the topic as its history (syn-1588 Argus got Swedish UUVs and Sudan's FH-95)
+           "core defence", "core defense", "defence", "defense", "defence industry", "defense industry"}
 
 
 def is_generic(name):
@@ -152,17 +155,28 @@ def dossier_rows(facts):
 class DbStore:
     def __init__(self, cur):
         self.cur = cur
+        self._topic_keys = None
+
+    def topic_keys(self):
+        """Keys of the topic slugs: a topic is not a programme (C4SW-02)."""
+        if self._topic_keys is None:
+            self.cur.execute("SELECT slug FROM knowledge.topic")
+            self._topic_keys = {k for k in (programme_key(r[0]) for r in self.cur.fetchall()) if k}
+        return self._topic_keys
+
+    def not_a_programme(self, name):
+        return is_generic(name) or programme_key(name) in self.topic_keys()
 
     def known_names(self, limit=400):
         # Programme names are short; headlines saved by a failed grouping (run 40923499569) are 'suspect'.
         self.cur.execute("""SELECT name FROM knowledge.node
                              WHERE kind = 'programme' AND status <> 'suspect' AND length(key) <= %s
                              ORDER BY updated_at DESC LIMIT %s""", (MAX_NAME_KEY, limit))
-        return [r[0] for r in self.cur.fetchall()]
+        return [r[0] for r in self.cur.fetchall() if not self.not_a_programme(r[0])]
 
     def find(self, name):
         key = programme_key(name)
-        if not key or is_generic(name):
+        if not key or self.not_a_programme(name):
             return None
         # a suspect node (headline or "other", run 41128628184: 166 foreign rows) is never a programme to reuse
         self.cur.execute("""SELECT id, key, name, aliases FROM knowledge.node
@@ -183,7 +197,7 @@ class DbStore:
 
     def find_node(self, names):
         """The programme or product node the event is about: matched by key or alias, most verified edges first."""
-        keys = sorted({k for k in map(programme_key, names) if k and not is_generic(k)})
+        keys = sorted({k for k in map(programme_key, names) if k and not self.not_a_programme(k)})
         if not keys:
             return None
         self.cur.execute("""SELECT n.id, n.key, n.name, n.aliases,
@@ -232,7 +246,7 @@ class DbStore:
 
     def save(self, name, aliases, topic, summary, facts, cards, run_ref, version):
         key = programme_key(name)
-        if not key or len(key) > MAX_NAME_KEY or is_generic(name):
+        if not key or len(key) > MAX_NAME_KEY or self.not_a_programme(name):
             return {"programme": None, "added": 0, "skipped": "no_programme_name"}
         alias_keys = sorted({k for k in map(programme_key, aliases) if k and k != key})
         existing = self.find(name)

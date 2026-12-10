@@ -588,6 +588,9 @@ class MarketModelTest(unittest.TestCase):
                 self.next_id += 1
                 return (self.next_id,)
 
+            def fetchall(self):
+                return []
+
         cur = Cur()
         facts = [{"kind": "S", "status": "ok", "text": "MTU supplies engines", "source_url": "https://a.example/x",
                   "row": {"upper": "Navantia", "lower": "MTU", "level": "component"}},
@@ -1080,11 +1083,57 @@ class FindTest(unittest.TestCase):
 
             def fetchone(self):
                 return None
+
+            def fetchall(self):
+                return []
         store = DbStore(Cur())
         self.assertIsNone(store.find("Other"))
         self.assertEqual(Cur.sql, [])  # a generic name never reaches the database
         store.find("PAC-3 MSE")
         self.assertIn("status <> 'suspect'", Cur.sql[-1])
+
+
+class TopicIsNotProgrammeTest(unittest.TestCase):
+    """C4SW-02, syn-1588: a topic slug or "core defence" gathered rows of many stories into one foreign history."""
+
+    def store(self):
+        from collectors.kb_pilot.dossier import DbStore
+
+        class Cur:
+            def __init__(self):
+                self.sql, self.last = [], ""
+
+            def execute(self, sql, args=()):
+                self.last = " ".join(sql.split())
+                self.sql.append(self.last)
+
+            def fetchone(self):
+                return (7, "pac-3 mse", "PAC-3 MSE", []) if "FROM knowledge.node" in self.last else None
+
+            def fetchall(self):
+                if "FROM knowledge.topic" in self.last:
+                    return [("uncrewed-systems",), ("land-systems",)]
+                if "SELECT name FROM knowledge.node" in self.last:
+                    return [("uncrewed-systems",), ("core defence",), ("PAC-3 MSE",)]
+                return []
+        return DbStore(Cur())
+
+    def test_topic_slug_and_core_defence_pick_no_dossier(self):
+        store = self.store()
+        self.assertIsNone(store.find("uncrewed-systems"))
+        self.assertIsNone(store.find("Core Defence"))
+        self.assertIsNone(store.find_node(["uncrewed-systems", "core defence"]))
+        self.assertEqual(store.find("PAC-3 MSE")["id"], 7)
+
+    def test_topic_slug_is_not_saved_or_offered(self):
+        store = self.store()
+        self.assertEqual(store.save("land-systems", [], "land-systems", None, [], [], "run", "v")["added"], 0)
+        self.assertEqual(store.known_names(), ["PAC-3 MSE"])
+
+    def test_grouping_prompt_says_topic_is_not_programme_and_no_guessed_capital(self):
+        from collectors.kb_pilot.prompts import GROUP_SYSTEM
+        self.assertIn("A topic slug or a broad field", GROUP_SYSTEM)
+        self.assertIn("never its capital by guess", GROUP_SYSTEM)
 
 
 class CapAndJudgeTest(unittest.TestCase):
