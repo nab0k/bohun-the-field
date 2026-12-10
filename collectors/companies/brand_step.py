@@ -151,7 +151,9 @@ def run(conn, search=None, products=None, gate=None, limit=3, write=False, minut
         men = {r['company_id']: r['n'] for r in conn.execute(MENTIONS_SQL, {'ids': ids}).fetchall()}
     summary = {'run': run_label, 'chosen': len(rows), 'outcomes': {}, 'tiers': {}, 'base': {'website': 0, 'country': 0, 'ids': 0},
                'claims': 0, 'searches': 0}
-    budget = {'left': limit, 'searches': 0}
+    # two searches a company: the name, and «"name" official website» when the first gives only news (dry run
+    # 05.12.2026, run 47529691323: with one a company, the second queries left the last 4 of 10 without any search)
+    budget = {'left': 2 * limit, 'searches': 0}
     for r in rows:
         if time.monotonic() - started > minutes * 60:
             break
