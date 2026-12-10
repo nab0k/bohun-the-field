@@ -10,19 +10,22 @@ A name must be found in the article text itself (no names the model made up). Ru
 
 Articles, newest first: Defense Express and АрміяInform items already in intelligence.items, the «Оборонка» RSS,
 then the Defense Express archive by its monthly sitemaps (only articles whose address speaks of Ukrainian makers,
-companies, developers, startups). «Мілітарний» is not read: its sitemap answers with a page, its RSS with 2 items.
+companies, developers, startups). «Мілітарний» (owner 10.12.2026 «Добавить «Мілітарний»»): its sitemap and posts API
+are closed and its RSS holds one item, so its news list is read page by page; its robots.txt asks for 100 seconds
+between requests, so a pass makes ONE request there (robots.txt once a day, a list page or one article).
 «Оборонка» robots.txt: search=yes, ai-train=no, use=reference — names with a link back are a reference, no training.
 """
 import json
 import re
 import time
 import urllib.parse
+import urllib.robotparser
 import urllib.request
 from datetime import date
 
 from . import discovery as X
 from .normalize import EXCLUDED_COUNTRIES, name_norm
-from .sources.website import _fetch, allowed, to_text
+from .sources.website import UA, _fetch, allowed, to_text
 from .store import new_company_id
 
 ITEM_HOSTS = ('defence-ua.com', 'armyinform.com.ua')
@@ -77,7 +80,8 @@ def host(url):
 
 def article_text(raw):
     """The paragraphs of the page (menus and footers mostly fall away); the whole page text if there are none."""
-    ps = [to_text(p) for p in re.findall(r'<p[^>]*>(.*?)</p>', raw, flags=re.S | re.I)]
+    # <p> or <p class=…>, not <path …> of an icon (10.12.2026: «Мілітарний» pages had the menu in the first «paragraph»)
+    ps = [to_text(p) for p in re.findall(r'<p(?:\s[^>]*)?>(.*?)</p>', raw, flags=re.S | re.I)]
     text = '\n'.join(p for p in ps if len(p) > 40) or to_text(raw)
     m = re.search(r'<title[^>]*>(.*?)</title>', raw, flags=re.S | re.I)
     title = to_text(m.group(1)) if m else ''
@@ -88,6 +92,80 @@ ABBR = re.compile(r'^(.{4,}?)\s*\(([^()]{2,15})\)$')
 ALIAS_SQL = """insert into companies.company_alias (company_id, alias, alias_norm, source)
 values (%(co)s, %(alias)s, %(alias_norm)s, 'ua_media') on conflict do nothing"""
 PAUSE = 1.0  # seconds between article pages (two «Оборонка» pages failed once in the dry run of 05.12.2026)
+
+
+# --- «Мілітарний» ------------------------------------------------------------------------------------------------
+MIL_NEWS = 'https://militarnyi.com/uk/news/'
+MIL_ROBOTS = 'https://militarnyi.com/robots.txt'
+MIL_SOURCE = 'ua_media:militarnyi'
+MIL_DELAY = 100  # robots.txt Crawl-delay: 100 (10.12.2026)
+MIL_QUEUE = 30
+# its titles name a maker without «компанія»: «Генерал Черешня» вивів на ринок ударний БпЛА «Хмаринка»
+MIL_TITLE = re.compile(r'вив(ів|ела|ели|одить) на ринок|представи\w*|презентува\w*|розроби\w*|виробництв\w*|'
+                       r'кодифіку\w*|кодифікова\w*|допущен\w* до експлуатації|вітчизнян\w*|'
+                       r'українськ\w* (компан|виробни|розробни|стартап)', re.I)
+_MIL_LINK = re.compile(r'<a[^>]+href="(https://militarnyi\.com/uk/news/[a-z0-9-]+/)"[^>]*>(.*?)</a>', re.S | re.I)
+MIL_STATE_SQL = "select cursor from companies.source_state where source = 'ua_media:militarnyi'"
+SET_MIL_SQL = """insert into companies.source_state (source, cursor, consecutive_failures, disabled, updated_at)
+values ('ua_media:militarnyi', %(cursor)s, 0, false, now())
+on conflict (source) do update set cursor = excluded.cursor, updated_at = now()"""
+
+
+def mil_listing(raw):
+    """[(url, title)] of a news list page; the title is the text of the link (the picture link has its alt)."""
+    out = {}
+    for url, inner in _MIL_LINK.findall(raw):
+        alt = re.search(r'alt="([^"]*)"', inner)
+        t = (to_text(inner) or (alt.group(1) if alt else '')).strip()
+        out[url] = (out.get(url, '') + ' ' + t).strip()
+    return [(u, t) for u, t in out.items() if not u.endswith(('/feed/', '/news/'))]
+
+
+def mil_wanted(title):
+    return bool(TITLE.search(title or '') or MIL_TITLE.search(title or ''))
+
+
+def mil_robots(opener):
+    """(allowed, crawl delay) for the news list by robots.txt."""
+    req = urllib.request.Request(MIL_ROBOTS, headers={'User-Agent': UA})
+    with opener(req, timeout=20) as r:
+        rp = urllib.robotparser.RobotFileParser()
+        rp.parse(r.read(200_000).decode('utf-8', 'replace').splitlines())
+    return rp.can_fetch(UA, MIL_NEWS) and rp.can_fetch(UA, MIL_NEWS + 'page/2/'), rp.crawl_delay(UA) or 0
+
+
+def mil_step(state, opener, today, now, read_of):
+    """ONE request to «Мілітарний», never sooner than its crawl delay after the last one.
+    state: {last, delay, robots_day, robots_ok, fresh_day, page, queue}; read_of(urls) -> set already read.
+    Returns (state, (url, raw) of an article or None, note)."""
+    s = dict(state or {})
+    if now - s.get('last', 0) < s.get('delay', MIL_DELAY):
+        return s, None, 'wait'
+    s['last'] = now
+    if s.get('robots_day') != today.isoformat():
+        ok, delay = mil_robots(opener)
+        s.update(robots_day=today.isoformat(), robots_ok=ok, delay=max(MIL_DELAY, int(delay)))
+        return s, None, 'robots' if ok else 'robots: closed'
+    if not s.get('robots_ok'):
+        return s, None, 'robots: closed'
+    if s.get('queue'):
+        url = s['queue'].pop(0)
+        return s, _fetch(url, opener), 'article'
+    if s.get('fresh_day') != today.isoformat():  # the newest page once a day, then the archive further back
+        n, s['fresh_day'] = 1, today.isoformat()
+    elif s.get('done'):
+        return s, None, 'archive read'
+    else:
+        n = s.get('page') or 2
+        s['page'] = n + 1
+    _, raw = _fetch(MIL_NEWS if n == 1 else f'{MIL_NEWS}page/{n}/', opener)
+    items = mil_listing(raw)
+    if n > 1 and not items:
+        s['done'] = True
+    want = [u for u, t in items if mil_wanted(t)]
+    read = read_of(want) if want else set()
+    s['queue'] = [u for u in want if u not in read][:MIL_QUEUE]
+    return s, None, f'list {n}: {len(items)} items, {len(s["queue"])} to read'
 
 
 def split_abbr(name):
@@ -237,7 +315,7 @@ def free_ask(env):
 
 
 def run(conn, ask=None, opener=urllib.request.urlopen, limit=4, write=False, minutes=2.0, today=None, log=print,
-        trace=None):
+        trace=None, mil_steps=1, clock=time.time, sleep=time.sleep):
     """One slice. conn: psycopg connection with dict rows (autocommit); ask(prompt) -> text (free model chain).
     Returns the summary (counts only); trace gets {url, names, actions} per article (dry run artifact only)."""
     today, started = today or date.today(), time.monotonic()
@@ -269,19 +347,46 @@ def run(conn, ask=None, opener=urllib.request.urlopen, limit=4, write=False, min
             todo += [u for u in more if u not in read and u not in todo]
         except Exception as e:  # noqa: BLE001
             log(f'archive: {type(e).__name__}')
+    # «Мілітарний»: one request a pass (a manual run may make more, each after the crawl delay)
+    pre = {}
+    if table and mil_steps:
+        row = conn.execute(MIL_STATE_SQL).fetchone()
+        mstate = json.loads(row['cursor']) if row and row['cursor'] else {}
+        notes = []
+
+        def read_of(urls):
+            return {r['url'] for r in conn.execute(READ_URLS_SQL, {'urls': urls}).fetchall()}
+        for i in range(mil_steps):
+            if i:
+                sleep(mstate.get('delay', MIL_DELAY))
+            try:
+                mstate, art, note = mil_step(mstate, opener, today, clock(), read_of)
+                if art:
+                    pre[art[0]] = art[1]
+            except Exception as e:  # noqa: BLE001
+                note = f'error {type(e).__name__}'
+                log(f'militarnyi: {type(e).__name__}')
+            notes.append(note)
+        stats['sources']['militarnyi'] = notes
+        if write:
+            conn.execute(SET_MIL_SQL, {'cursor': json.dumps(mstate)})
+    todo = [u for u in pre if u not in todo] + todo
     index = X.Index(conn.execute(COMPANIES_SQL).fetchall())
     left = len(todo)
-    for url in todo[:limit]:
+    for url in todo[:max(limit, len(pre))]:
         if time.monotonic() - started > minutes * 60:
             break
         h = host(url)
         one = {'url': url, 'names': [], 'actions': []}
         try:
-            if not allowed(url, opener):
+            if url not in pre and not allowed(url, opener):
                 outcome, names = 'robots', []
             else:
-                time.sleep(PAUSE)
-                _, raw = page(url, opener)
+                if url in pre:  # read already by the «Мілітарний» step, after its crawl delay
+                    raw = pre[url]
+                else:
+                    time.sleep(PAUSE)
+                    _, raw = page(url, opener)
                 title, text = article_text(raw)
                 names = parse(ask(PROMPT.format(title=title, text=text))) if ask else []
                 outcome = 'read'
@@ -350,8 +455,8 @@ def run(conn, ask=None, opener=urllib.request.urlopen, limit=4, write=False, min
         if trace is not None:
             trace.append(one)
     if write and table and new_cursor and new_cursor != cursor and \
-            not [u for u in todo[limit:] if u not in read]:
+            not [u for u in todo[max(limit, len(pre)):] if u not in read]:
         conn.execute(SET_CURSOR_SQL, {'cursor': new_cursor})
-    stats['queue_left'] = max(0, left - limit)
+    stats['queue_left'] = max(0, left - max(limit, len(pre)))
     log(json.dumps({k: v for k, v in stats.items()}))
     return stats

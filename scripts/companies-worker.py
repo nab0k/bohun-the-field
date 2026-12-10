@@ -10,7 +10,7 @@ One pass, inside --minutes:
 2. LEI / Wikidata for companies without a register route (route step, a slice);
 2b. websites for carded companies without one (registers, Wikidata, then a web search, at most 30 a day; EXP-035);
     the ones found are refilled first in step 3, so their products come in the same pass;
-2d. Ukrainian defence media (Defense Express, АрміяInform, «Оборонка»): a few articles not read yet; the companies they
+2d. Ukrainian defence media (Defense Express, АрміяInform, «Оборонка», «Мілітарний» one request a pass): a few articles not read yet; the companies they
     name get a defence media signal, new Ukrainian makers become candidates (EXP-036, owner 05.12.2026); step 2c
     takes them first;
 2c. brand profiles: a few companies without a card from a defence association or exhibition are triangulated
