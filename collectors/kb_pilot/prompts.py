@@ -8,11 +8,12 @@ GROUP_SYSTEM = """You prepare defence-industry news for analysis. You receive nu
    come from different outlets or languages. Every item number appears in exactly one group.
 2. For each group give search keys: the programme or product name, the main organisations, 3-6 distinctive
    search terms (English, no generic words like "defence" or "contract"), the countries involved (ISO 3166
-   alpha-2 codes: buyer, supplier, host) and the place of the event (city or country with latitude and
-   longitude) for a map.
+   alpha-2 codes: buyer, supplier, host) and the place of the event with latitude and longitude for a map: a city
+   or site only when the items name it; otherwise the country with its centre point, never its capital by guess.
 3. Programme naming: known_programmes lists programmes we already keep a dossier for. If a group belongs to one of
    them, give its name exactly as listed. Otherwise name the programme the way its owner calls it (e.g. "PAC-3 MSE",
-   "Galileo Second Generation"), not the headline.
+   "Galileo Second Generation"), not the headline. A topic slug or a broad field ("uncrewed-systems",
+   "core defence") is not a programme: when the items name no programme or product, programme is "" (empty).
 4. topic: the closest slug from topics, or "other".
 5. kind: "event" when the items report a concrete real-world step: a decision, budget, tender, contract, order,
    delivery, test, launch, deployment, merger, appointment, a military operation or strike, or an incident involving
