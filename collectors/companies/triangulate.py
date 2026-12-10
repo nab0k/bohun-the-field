@@ -290,6 +290,14 @@ def default_register(name, legal, ctry, opener=urllib.request.urlopen):  # noqa:
         return {'decision': 'error', 'reason': type(e).__name__}
 
 
+def foreign_domain(c, url):
+    """Country of a national domain that is not the company's country, else None. A company of the base with a
+    country takes no site of another country's domain (10.12.2026: Ukrainian SkyFall got skyfall.co.jp, a Japanese
+    marketing firm; UGV Defence got ugv.no, Tencore tencoreindonesia.com was close). .com and the like pass."""
+    dc = TLD.get(host(url).rsplit('.', 1)[-1]) if url else None
+    return dc if dc and c.get('country') and dc != c['country'] else None
+
+
 def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, products=None, register=None,
             budget=None, gate=None):
     """One company -> row of the trial table. c: {id, name, country, website, ids}; signals: [{type, layer, url}];
@@ -365,8 +373,14 @@ def examine(c, signals, mentions, search=None, opener=urllib.request.urlopen, pr
         row['steps']['search_hits'] = [r.get('url') for r in results][:10]
         tried = row['steps']['candidates'] = []
         for h in W.candidates(results, c, n=3):
+            if foreign_domain(c, h):
+                tried.append(f'{h}: domain of {foreign_domain(c, h)}, company of {c["country"]}')
+                continue
             p = W.read(h, opener)
             t = p.get('text', '')
+            if 'text' in p and foreign_domain(c, p['url']):
+                tried.append(f'{h}: leads to a domain of {foreign_domain(c, p["url"])}')
+                continue
             if 'text' in p and (W.proof(c, t, [], False, h) or (looks_like(c['name'], h) and site_names_company(c['name'], t))):
                 site, via, page = p['url'], 'search', p
                 tried.append(f'{h}: ok')
