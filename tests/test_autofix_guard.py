@@ -42,5 +42,22 @@ class Guard(unittest.TestCase):
         self.assertIn("commit, push, PR", text)
 
 
+class After(unittest.TestCase):
+    def test_claude_error_reaches_the_issue(self):
+        import os
+        import tempfile
+        notes = []
+
+        class GH:
+            def comment(self, number, text):
+                notes.append(text)
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "claude-exit"), "w").write("1\n")
+            open(os.path.join(d, "claude.txt"), "w").write("Failed to authenticate. API Error: 401\nmore")
+            a = type("A", (), {"out": d, "drill": True, "issue": "9", "key": "k", "run": "1"})()
+            G.after(GH(), a)
+        self.assertIn("Claude завершился с ошибкой: Failed to authenticate. API Error: 401", notes[0])
+
+
 if __name__ == "__main__":
     unittest.main()

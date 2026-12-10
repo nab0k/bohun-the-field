@@ -166,6 +166,11 @@ def run_tests():
 
 def after(gh, a):
     report = "ИИ не оставил отчёта."
+    exit_path = os.path.join(a.out, "claude-exit")
+    if os.path.exists(exit_path) and open(exit_path).read().strip() not in ("", "0"):
+        with open(os.path.join(a.out, "claude.txt"), errors="replace") as f:
+            first = (f.read(300).strip().splitlines() or ["нет вывода"])[0]
+        report = f"Claude завершился с ошибкой: {first}"
     if os.path.exists(REPORT):
         with open(REPORT) as f:
             report = f.read().strip()[:6000]

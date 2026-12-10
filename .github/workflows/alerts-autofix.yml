@@ -66,8 +66,12 @@ jobs:
             --allowedTools 'Read' 'Edit' 'Write' 'Glob' 'Grep' 'Bash(python3 -m unittest:*)' 'Bash(python3 -I:*)' \
               'Bash(python -m unittest:*)' 'Bash(git diff:*)' 'Bash(git status:*)' \
             --disallowedTools 'WebFetch' 'WebSearch' \
-            --max-budget-usd 3 --output-format text > "$RUNNER_TEMP/autofix/claude.txt" || echo "claude exit $?"
-          echo "Claude finished; its answer stays in the work folder, the report goes to the issue."
+            --max-budget-usd 3 --output-format text > "$RUNNER_TEMP/autofix/claude.txt" && rc=0 || rc=$?
+          echo "$rc" > "$RUNNER_TEMP/autofix/claude-exit"
+          if [ "$rc" != 0 ]; then
+            # the CLI prints its own error (auth, budget, limits) to stdout: the first lines, addresses hidden
+            echo "claude exit $rc:"; head -c 600 "$RUNNER_TEMP/autofix/claude.txt" | sed -E 's#https?://[^ )]+#[адрес скрыт]#g'
+          fi
       - name: Check, test, pull request
         if: steps.guard.outputs.go == 'true'
         env:
