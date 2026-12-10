@@ -19,6 +19,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -156,12 +157,18 @@ def plan(problems, open_issues):
         issue = by_key.get(key)
         if issue is None:
             acts.append(("open", key, title, detail, fix))
-        elif issue.get("title") != title or (fix and not has_label(issue, AUTOFIX)):
+        elif shape(issue.get("title")) != shape(title) or (fix and not has_label(issue, AUTOFIX)):
             acts.append(("update", issue, title, detail, fix))
     for key, issue in sorted(by_key.items()):
         if key not in problems:
             acts.append(("close", issue))
     return acts
+
+
+def shape(title):
+    """A title without its numbers: "нет успешного запуска 18 ч" and "... 19 ч" are one state (08.12: a comment
+    every hour on #312 while only the hour count grew)."""
+    return re.sub(r"\d+", "#", title or "")
 
 
 def has_label(issue, name):

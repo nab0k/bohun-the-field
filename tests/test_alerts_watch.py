@@ -94,13 +94,15 @@ class Issues(unittest.TestCase):
     def test_plan_open_update_close(self):
         problems = {"feed-main": ("Сбой: сбор лент — нет успешного запуска 5 ч", "d"),
                     "ted": ("Сбой: закупки TED — 2 падения подряд", "d")}
-        open_ = [self.issue(1, "feed-main", "Сбой: сбор лент — нет успешного запуска 4 ч"),
+        open_ = [self.issue(1, "feed-main", "Сбой: сбор лент — 2 падения подряд"),
                  self.issue(2, "kb-daily", "Сбой: синтезы — 2 падения подряд"),
                  self.issue(3, "ted", "Сбой: закупки TED — 2 падения подряд")]
         acts = W.plan(problems, open_)
         kinds = [(a[0], a[1]["number"] if isinstance(a[1], dict) else a[1]) for a in acts]
         self.assertEqual(kinds, [("update", 1), ("close", 2)])  # ted unchanged: nothing
         self.assertEqual(W.plan({"x": ("t", "d")}, []), [("open", "x", "t", "d", False)])
+        grown = [self.issue(4, "kb-daily", "Сбой: синтезы — нет успешного запуска 18 ч")]
+        self.assertEqual(W.plan({"kb-daily": ("Сбой: синтезы — нет успешного запуска 19 ч", "d")}, grown), [])
         same = [self.issue(3, "ted", "Сбой: закупки TED — 2 падения подряд")]
         acts = W.plan({"ted": ("Сбой: закупки TED — 2 падения подряд", "d", True)}, same)
         self.assertEqual([a[0] for a in acts], ["update"])  # became a code fault: gets the autofix label
