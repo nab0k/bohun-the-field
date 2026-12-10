@@ -211,5 +211,33 @@ class SiteSearchUkraine(unittest.TestCase):
         self.assertEqual(len(asked), 1)
 
 
+class ForeignDomain(unittest.TestCase):
+    """10.12.2026: a Ukrainian company got a Japanese site of the same name."""
+    def test_national_domain_of_another_country_is_refused(self):
+        from collectors.companies import triangulate as T
+        ua = {'name': 'SkyFall', 'country': 'UA'}
+        self.assertEqual(T.foreign_domain(ua, 'https://skyfall.co.jp/'), 'JP')
+        self.assertEqual(T.foreign_domain(ua, 'https://ugv.no/'), 'NO')
+        self.assertIsNone(T.foreign_domain(ua, 'https://teneta.ua/'))
+        self.assertIsNone(T.foreign_domain(ua, 'https://www.uforce.com/'))
+        self.assertIsNone(T.foreign_domain({'name': 'X', 'country': None}, 'https://x.jp/'))
+
+    def test_search_skips_the_foreign_site(self):
+        from collectors.companies import triangulate as T
+        read = []
+
+        def search(q):
+            return [{'url': 'https://skyfall.co.jp/'}]
+
+        def opener(req, timeout=None):
+            read.append(getattr(req, 'full_url', req))
+            raise OSError('offline')
+        row = T.examine({'id': 'co_s', 'name': 'SkyFall', 'country': 'UA'}, [], 1, search=search, opener=opener,
+                        budget={'left': 2})
+        self.assertIsNone(row['website'])
+        self.assertFalse([u for u in read if 'skyfall.co.jp' in u])
+        self.assertIn('domain of JP', ' '.join(row['steps']['candidates']))
+
+
 if __name__ == '__main__':
     unittest.main()
