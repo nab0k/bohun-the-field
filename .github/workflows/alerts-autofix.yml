@@ -1,5 +1,5 @@
 name: BOHUN alerts autofix
-run-name: autofix #${{ inputs.issue }}
+run-name: 'autofix #${{ inputs.issue }}'  # quoted: unquoted, YAML read ' #...' as a comment (08.12: 3 runs in 3 hours)
 # Owner 05.12 "Ступени 1 и 2" (BOHUN-local EXP-034 DESIGN_SELF_REPAIR.md). Dispatched by alerts-watch for an alert
 # issue labelled `autofix` (a failure the re-run did not cure): Claude Code reads the failed log and the code, makes a
 # minimal fix with a test, and scripts/autofix-guard.py checks forbidden files, runs offline tests and opens a pull
