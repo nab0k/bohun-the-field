@@ -657,11 +657,17 @@ def documents(research, facts, pages, terms, out_dir):
 # --- run ---------------------------------------------------------------------------------------
 
 def names_in_text(names, event_items):
-    """Only names the news itself uses may pick a dossier: a term the model made up ("technology programme") gave nine
-    unrelated syntheses one foreign chronology (C3-08)."""
-    text = " " + re.sub(r"[^a-z0-9-]+", " ", " ".join(it.get("text") or "" for it in event_items).lower()) + " "
-    return [n for n in names if isinstance(n, str) and n.strip()
-            and " " + re.sub(r"[^a-z0-9-]+", " ", n.lower()).strip() + " " in text]
+    """Match complete names in a source title or body without crossing document boundaries."""
+    def phrase(value):
+        return re.sub(r"[\W_]+", " ", value.casefold()).strip()
+
+    sources = [f" {phrase(item.get(field) or '')} " for item in event_items for field in ("title", "text")]
+    matches = []
+    for name in names:
+        key = phrase(name) if isinstance(name, str) else ""
+        if key and any(f" {key} " in source for source in sources):
+            matches.append(name.strip())
+    return matches
 
 
 def prepare(cur, group, event_items, doctrine_records, store):
@@ -670,16 +676,16 @@ def prepare(cur, group, event_items, doctrine_records, store):
     for key in ("organisations", "terms", "countries"):  # free models sometimes answer a list as a string
         if not isinstance(group.get(key), list):
             group[key] = [group[key]] if isinstance(group.get(key), str) else []
-    if not isinstance(group.get("programme"), str):
-        group["programme"] = None
-    terms = [group.get("programme") or ""] + group["organisations"] + group["terms"]
-    terms = [t.strip() for t in terms if isinstance(t, str) and t.strip()]
+    # The grouping model proposes names; the original documents determine which can drive retrieval or dossier writes.
+    group["programme"] = next(iter(names_in_text([group.get("programme")], event_items)), None)
+    for key in ("organisations", "terms"):
+        group[key] = names_in_text(group[key], event_items)
+    programme_name = group["programme"]
+    programme_names = [programme_name] if programme_name else []
+    terms = programme_names + group["organisations"] + group["terms"]
     topic = event_items[0]["topic"] or group.get("topic")
-    programme = store.find(group.get("programme")) if store else None
-    node = None
-    if store and hasattr(store, "find_node"):
-        # the market model knows more than programme names: any programme or product node with verified edges
-        node = store.find_node(names_in_text([group.get("programme") or ""] + (group.get("terms") or []), event_items))
+    programme = store.find(programme_name) if store and programme_name else None
+    node = store.find_node(programme_names + group["terms"]) if store and hasattr(store, "find_node") else None
     if programme and node and node["id"] == programme["id"]:
         dossier = store.load_node(node["id"])
     elif programme:
