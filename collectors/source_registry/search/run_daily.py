@@ -334,7 +334,7 @@ def main(argv=None):
     with pg_sync.connect() as pg, tempfile.TemporaryDirectory() as tmp:
         if a.dry_run:
             pg.read_only = True
-        # A6SH-02: health and usefulness first, so failing/silent sources leave the accepted list before the run
+        # A6SH-02: assess health first so confirmed access failures can be reviewed during the cycle.
         health_details = {}
         health = {} if a.dry_run else H.update(pg, diagnostics=health_details)
         useful = H.useful_by_layer(pg)

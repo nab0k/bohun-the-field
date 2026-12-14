@@ -6,16 +6,16 @@ Once a day, before the search run: for every accepted feed source
   raw_data.channel_id, knowledge.event_document) -> usefulness = in_events / items;
 - status: new (under 3 days or 3 polls), failing (3 failed polls in a row), silent (nothing new for 7 days),
   useless (20+ articles, none in an event), healthy.
-Failing and silent sources leave the accepted list for a re-check (on_hold, the normal 14-day recheck through the
-judge brings back a live one). Useless is only marked: events are built later than articles, so it informs the search
-(usefulness per layer feeds the learning) and is not acted on. Shadow schema only; product tables are only read.
+A failing source with confirmed transport goes to re-check. Silent sources keep polling for the next publication.
+Useless is only marked: events are built later than articles, so it informs the search (usefulness per layer feeds
+the learning). Shadow schema only; product tables are only read.
 """
 import datetime as dt
 import json
 from collections import defaultdict
 from eligibility import can_poll
 
-RULES = "a6sh-0.2"
+RULES = "a6sh-0.3"
 NEW_DAYS, MIN_POLLS, FAIL_STREAK, SILENT_DAYS, USELESS_ITEMS = 3, 3, 3, 7, 20
 POLL_WINDOW = dt.timedelta(hours=2)
 
@@ -85,12 +85,12 @@ def assess(channels, polls, items, now, eligible_ids):
         out.append({"channel_id": channel, "url": url, "status": status, "polls_7d": len(ps), "errors_streak": streak,
                     "last_new_at": last_new, "items_30d": n_items, "in_events_30d": in_events,
                     "usefulness": usefulness, "reason": reason,
-                    "action": "recheck" if not reason and status in ("failing", "silent") else None})
+                    "action": "recheck" if not reason and status == "failing" else None})
     return out
 
 
 def update(pg, now=None, diagnostics=None):
-    """Assess, store source_health, and move failing/silent sources to a re-check. Returns counts (public log)."""
+    """Store source_health and move sources with confirmed access failures to a re-check."""
     now = now or dt.datetime.now(dt.timezone.utc)
     cur = pg.cursor()
     cur.execute(CHANNELS_SQL)
