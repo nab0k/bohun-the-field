@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
 from ..synthesis.contracts import canonical, sha
 from .extract import WEAK_JUDGES, verifier_excludes
@@ -29,6 +30,8 @@ MODEL_SECTIONS = ("what_happened", "bigger_picture", "why_it_matters")
 CODE_SECTIONS = ("context", "policy_direction", "supply_chain")
 MAX_DROP_SHARE = 0.5
 MAX_PUBLISH = 30
+MAX_REVIEW = 60
+FIRST_PASS_LIMIT = 5
 SOURCE_CHARS = 6000
 SENTENCE = re.compile(r"(?<=[a-z0-9)%”\"'])[.!?]\s+(?=[A-Z“\"'])")
 
@@ -145,21 +148,24 @@ def review(cheap, sources_text, version, items):
                                          "relevant": relevant}
 
 
-def held(cur, limit):
+def held(cur, limit, skip_ids=()):
     cur.execute("""SELECT s.id, s.event_id, v.version, v.headline, v.what_happened, v.context, v.policy_direction,
-                          v.bigger_picture, v.supply_chain, v.why_it_matters, v.sources, v.context_sources
+                          v.bigger_picture, v.supply_chain, v.why_it_matters, v.sources, v.context_sources,
+                          EXTRACT(EPOCH FROM (now() - a.decided_at))
                      FROM knowledge.synthesis s
                      JOIN knowledge.synthesis_version v ON v.synthesis_id = s.id AND v.version = s.active_version
                      JOIN knowledge.synthesis_admission a ON a.synthesis_id = s.id AND a.version = s.active_version
                     WHERE a.decision = 'HOLD' AND NOT s.is_hidden
                       AND ('owner_review' = ANY(a.reason_codes) OR a.reason_codes = ARRAY['run_limit'])
                       AND v.generator LIKE 'kb-pilot|%%'
+                      AND NOT (s.id = ANY(%s))
                  ORDER BY CASE WHEN a.reason_codes = ARRAY['run_limit'] THEN 0 ELSE 1 END,
                           CASE WHEN a.reason_codes = ARRAY['run_limit'] THEN a.decided_at END,
-                          s.id DESC LIMIT %s""", (limit,))
+                          s.id DESC LIMIT %s""", (list(skip_ids), limit))
     keys = ("headline", "what_happened", "context", "policy_direction", "bigger_picture", "supply_chain",
             "why_it_matters", "sources", "context_sources")
-    return [{"synthesis_id": r[0], "event_id": r[1], "version": r[2], "v": dict(zip(keys, r[3:]))}
+    return [{"synthesis_id": r[0], "event_id": r[1], "version": r[2], "v": dict(zip(keys, r[3:-1])),
+             "hold_seconds": int(r[-1]) if r[-1] is not None else None}
             for r in cur.fetchall()]
 
 
@@ -212,17 +218,25 @@ def write(cur, row, new, decision, reasons, provider, run_ref):
     return version
 
 
-def run(conn, cheap, limit=60, max_publish=MAX_PUBLISH, run_ref=None, dry_run=False):
-    stats = {"rules": RULES, "held": 0, "published": 0, "kept_held": 0, "no_reviewer": 0, "fixed": 0, "dropped": 0,
-             "reasons": {}, "published_ids": [], "dry_run": dry_run}
+def run(conn, cheap, limit=MAX_REVIEW, max_publish=MAX_PUBLISH, run_ref=None, dry_run=False, skip_ids=()):
+    stats = {"rules": RULES, "held": 0, "published": 0, "kept_held": 0, "no_reviewer": 0, "missing_source_text": 0,
+             "fixed": 0, "dropped": 0, "reasons": {}, "published_ids": [], "dry_run": dry_run}
     with conn.cursor() as cur:
-        rows = held(cur, limit)
+        rows = held(cur, limit, skip_ids)
     stats["held"] = len(rows)
+    stats["attempted_ids"] = [row["synthesis_id"] for row in rows]
+    stats["oldest_hold_seconds"] = max(
+        (row["hold_seconds"] for row in rows if row["hold_seconds"] is not None), default=None
+    )
     for row in rows:
         with conn.cursor() as cur:
             text = sources_text(cur, row["event_id"])
+            if not text.strip():
+                stats["missing_source_text"] += 1
+                stats["no_reviewer"] += 1
+                continue
             items = review_items(row["v"])
-            result = review(cheap, text, row["v"], items) if text else None
+            result = review(cheap, text, row["v"], items)
             if result is None:
                 stats["no_reviewer"] += 1
                 continue  # stays eligible for the next run
@@ -248,6 +262,28 @@ def run(conn, cheap, limit=60, max_publish=MAX_PUBLISH, run_ref=None, dry_run=Fa
     return stats
 
 
+def read_first_pass(path, run_ref):
+    try:
+        receipt = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(receipt, dict) or receipt.get("run_ref") != run_ref:
+        return None
+    ids, published = receipt.get("attempted_ids"), receipt.get("published")
+    if not isinstance(ids, list) or not all(type(sid) is int and sid > 0 for sid in ids):
+        return None
+    if len(set(ids)) != len(ids) or len(ids) > FIRST_PASS_LIMIT:
+        return None
+    if type(published) is not int or not 0 <= published <= len(ids):
+        return None
+    return ids, published
+
+
+def write_first_pass(path, run_ref, attempted_ids, published):
+    with path.open("x", encoding="utf-8") as file:
+        file.write(canonical({"run_ref": run_ref, "attempted_ids": attempted_ids, "published": published}))
+
+
 def main(argv=None):
     from ..synthesis.live import connect
     from .free import FreeModel
@@ -256,14 +292,39 @@ def main(argv=None):
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--run-ref", default=os.environ.get("GITHUB_RUN_ID"))
     parser.add_argument("--no-dossier-write", action="store_true", help="dry run: decide and print, write nothing")
+    passes = parser.add_mutually_exclusive_group()
+    passes.add_argument("--first-pass", type=Path, help="review the first five and save a runner-local receipt")
+    passes.add_argument("--after-pass", type=Path, help="use the remaining review and publication allowances")
     args, _ = parser.parse_known_args(argv)  # the workflow passes the pilot's flags too
+    if (args.first_pass or args.after_pass) and (not args.run_ref or args.no_dossier_write):
+        parser.error("two-pass admission requires a run reference and writes")
+    max_publish = args.limit if args.limit and args.limit <= MAX_PUBLISH else MAX_PUBLISH
+    review_limit = MAX_REVIEW
+    skip_ids, prior_published = [], 0
+    if args.first_pass:
+        review_limit = FIRST_PASS_LIMIT
+        max_publish = min(max_publish, FIRST_PASS_LIMIT)
+    if args.after_pass:
+        prior = read_first_pass(args.after_pass, args.run_ref)
+        if prior is None:
+            print("KB_ADMIT_RESULT " + canonical({"stop": "FIRST_PASS_RECEIPT_MISSING_OR_INVALID"}))
+            return 1
+        skip_ids, prior_published = prior
+        review_limit -= len(skip_ids)
+        max_publish -= prior_published
     cheap = FreeModel(Gemini(None, Ledger(), request_only=True), paid=False)
     if not cheap.enabled:
+        if args.first_pass:
+            write_first_pass(args.first_pass, args.run_ref, [], 0)
         print("KB_ADMIT_RESULT " + canonical({"stop": "NO_FREE_PROVIDER"}))
         return 1
-    max_publish = args.limit if args.limit and args.limit <= MAX_PUBLISH else MAX_PUBLISH
     with connect() as conn:
-        stats = run(conn, cheap, max_publish=max_publish, run_ref=args.run_ref, dry_run=args.no_dossier_write)
+        stats = run(conn, cheap, limit=review_limit, max_publish=max_publish, run_ref=args.run_ref,
+                    dry_run=args.no_dossier_write, skip_ids=skip_ids)
+    attempted_ids = stats.pop("attempted_ids")
+    if args.first_pass:
+        write_first_pass(args.first_pass, args.run_ref, attempted_ids, stats["published"])
+    stats["prior_published"] = prior_published
     stats["free"] = cheap.stats
     print("KB_ADMIT_RESULT " + canonical(stats))
     return 0

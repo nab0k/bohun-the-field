@@ -2,8 +2,13 @@
 
 No DB, HTTP, model API, secrets, workflow or side effects.
 """
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from collectors.kb_pilot import admit
 
@@ -148,15 +153,10 @@ class C304AdmissionGuard(unittest.TestCase):
         self.assertEqual(stats["fixed"], 0)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ContextSourcesCarry(unittest.TestCase):
     """C3-11 v21: admission writes a new version; the line links must come with it."""
 
     def test_held_reads_and_write_keeps_context_sources(self):
-        import json
         links = [{"line": "2024: A.", "url": "https://b.example/a"}]
 
         class Cur:
@@ -167,15 +167,82 @@ class ContextSourcesCarry(unittest.TestCase):
                 self.calls.append((" ".join(sql.split()), args))
 
             def fetchall(self):
-                return [(5, 9, 1, "H", "W", "2024: A.", None, None, None, "Y", [{"url": "https://a.example"}], links)]
+                return [(5, 9, 1, "H", "W", "2024: A.", None, None, None, "Y", [{"url": "https://a.example"}], links, 7300)]
 
         cur = Cur()
-        row = admit.held(cur, 1)[0]
+        row = admit.held(cur, 1, [4])[0]
         self.assertIn("v.context_sources", cur.calls[0][0])
+        self.assertIn("AND NOT (s.id = ANY(%s))", cur.calls[0][0])
+        self.assertEqual(cur.calls[0][1], ([4], 1))
+        self.assertEqual(row["hold_seconds"], 7300)
         self.assertEqual(row["v"]["context_sources"], links)
         new = admit.rebuild(row["v"], [], {0: "New headline"})
         admit.write(cur, row, new, "PUBLISH", [], "p", "r")
         sql, args = [c for c in cur.calls if c[0].startswith("INSERT INTO knowledge.synthesis_version")][0]
         self.assertIn("context_sources", sql)
         self.assertEqual(json.loads(args[10]), links)
+
+
+class TwoPassAdmission(unittest.TestCase):
+    def test_passes_share_limits_and_do_not_repeat_unreviewed_draft(self):
+        def held(_cur, limit, skip_ids):
+            return [{"synthesis_id": sid, "event_id": sid, "version": 1, "hold_seconds": 86400 - sid,
+                     "v": article()}
+                    for sid in range(1, 63) if sid not in skip_ids][:limit]
+
+        def review(_cheap, _text, _version, items):
+            return {n: text for n, _, text in items}, "test-model", {"fixed": 0, "dropped": 0, "relevant": True}
+
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()) as output, \
+                patch("collectors.synthesis.live.connect"), patch("collectors.kb_pilot.free.FreeModel") as cheap, \
+                patch.object(admit, "held", side_effect=held) as queue, patch.object(admit, "review", side_effect=review), \
+                patch.object(admit, "sources_text", side_effect=lambda _cur, sid: "" if sid == 1 else "Source"), \
+                patch.object(admit, "in_feed", return_value=False), patch.object(admit, "write") as write:
+            cheap.return_value.stats = {}
+            path = Path(tmp) / "first.json"
+            self.assertEqual(admit.main(["--first-pass", str(path), "--run-ref", "run-1"]), 0)
+            self.assertEqual(admit.read_first_pass(path, "run-1"), ([1, 2, 3, 4, 5], 4))
+            self.assertEqual(admit.main(["--after-pass", str(path), "--run-ref", "run-1"]), 0)
+        first, late = [json.loads(line.split(" ", 1)[1]) for line in output.getvalue().splitlines()]
+        self.assertEqual((first["held"], first["no_reviewer"], first["oldest_hold_seconds"]), (5, 1, 86399))
+        self.assertEqual(first["missing_source_text"], 1)
+        self.assertEqual((late["held"], late["published"], late["prior_published"]), (55, 26, 4))
+        self.assertEqual(late["reasons"], {"run_limit": 29})
+        self.assertNotIn("attempted_ids", first)
+        self.assertEqual(queue.call_args.args[1:], (55, [1, 2, 3, 4, 5]))
+        processed = [call.args[1]["synthesis_id"] for call in write.call_args_list]
+        self.assertEqual(processed, list(range(2, 61)))
+
+    def test_missing_or_invalid_first_pass_never_connects(self):
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()) as output, patch(
+                "collectors.synthesis.live.connect") as connect:
+            path = Path(tmp) / "first.json"
+            args = ["--after-pass", str(path), "--run-ref", "run-1"]
+            self.assertEqual(admit.main(args), 1)
+            for receipt in (
+                "{",
+                '{"run_ref":"other","attempted_ids":[1],"published":1}',
+                '{"run_ref":"run-1","attempted_ids":[1,1],"published":1}',
+                '{"run_ref":"run-1","attempted_ids":[1],"published":2}',
+                '{"run_ref":"run-1","attempted_ids":[true],"published":1}',
+            ):
+                with self.subTest(receipt=receipt):
+                    path.write_text(receipt, encoding="utf-8")
+                    self.assertEqual(admit.main(args), 1)
+            connect.assert_not_called()
+        self.assertIn("FIRST_PASS_RECEIPT_MISSING_OR_INVALID", output.getvalue())
+
+    def test_no_provider_records_zero_attempts_without_connecting(self):
+        cheap = MagicMock(enabled=False)
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()), patch(
+                "collectors.synthesis.live.connect") as connect, patch(
+                "collectors.kb_pilot.free.FreeModel", return_value=cheap):
+            path = Path(tmp) / "first.json"
+            self.assertEqual(admit.main(["--first-pass", str(path), "--run-ref", "run-1"]), 1)
+            self.assertEqual(admit.read_first_pass(path, "run-1"), ([], 0))
+            connect.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
 

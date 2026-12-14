@@ -1,5 +1,5 @@
 name: BOHUN daily syntheses (EXP-028, autonomous)
-# D-20261030-DAILY-CHAIN: twice a day, new items -> embeddings -> pilot (CANDIDATEs held) -> automatic admission ->
+# D-20261030-DAILY-CHAIN: twice a day, first admission pass -> new items -> embeddings -> pilot (CANDIDATEs held) -> automatic admission ->
 # relation extraction on the free quota left. The contract check stops the chain before any write when a column the
 # chain reads is gone; then the feed simply stays as it is. Adding sources or companies does not touch the chain.
 on:
@@ -75,6 +75,8 @@ jobs:
               raise SystemExit('A11_INPUT_SCOPE_INVALID')
           PYTHON
       - name: Contract check (stops the chain before any write)
+        id: contract
+        shell: bash
         env:
           KB_MODE: contract
         run: '"$RUNNER_TEMP/bohun-kb/bin/python" -B -m collectors.kb_pilot | tee "$RUNNER_TEMP/kb-daily/contract.log"'
@@ -91,6 +93,16 @@ jobs:
           A11_MANUAL_RESUME: 'true'
           A11_EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: '"$RUNNER_TEMP/bohun-kb/bin/python" -B -m collectors.kb_pilot.cohort_daily --apply --resume-stored'
+      - name: First admission pass for already held syntheses
+        if: github.event_name != 'workflow_dispatch' || (inputs.verify_fulltext_cohort != true && inputs.resume_stored_cohort != true)
+        continue-on-error: true
+        shell: bash
+        env:
+          KB_MODE: admit
+        run: |
+          umask 077
+          receipt="$RUNNER_TEMP/kb-admit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          "$RUNNER_TEMP/bohun-kb/bin/python" -B -m collectors.kb_pilot --first-pass "$receipt" | tee "$RUNNER_TEMP/kb-daily/admit_first.log"
       - name: Publisher full text for new short items (A5TC-02; before embeddings, never stops the chain)
         # D-20261118-A5TC-02-ENABLE: Inoreader items without usable text, not yet embedded or processed; at most
         # 60 pages and 15 minutes; only texts assessed full go to raw_data.publisher_capture (Inoreader's text stays).
@@ -165,11 +177,14 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: Automatic admission (checks, second model, self-correction)
-        if: "!cancelled() && (github.event_name != 'workflow_dispatch' || (inputs.verify_fulltext_cohort != true && inputs.resume_stored_cohort != true))"
+        if: "!cancelled() && steps.contract.outcome == 'success' && (github.event_name != 'workflow_dispatch' || (inputs.verify_fulltext_cohort != true && inputs.resume_stored_cohort != true))"
         continue-on-error: true
+        shell: bash
         env:
           KB_MODE: admit
-        run: '"$RUNNER_TEMP/bohun-kb/bin/python" -B -m collectors.kb_pilot --limit 30 | tee "$RUNNER_TEMP/kb-daily/admit.log"'
+        run: |
+          receipt="$RUNNER_TEMP/kb-admit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          "$RUNNER_TEMP/bohun-kb/bin/python" -B -m collectors.kb_pilot --after-pass "$receipt" | tee "$RUNNER_TEMP/kb-daily/admit.log"
       - name: Relation extraction on the free quota left
         if: "!cancelled() && (github.event_name != 'workflow_dispatch' || (inputs.verify_fulltext_cohort != true && inputs.resume_stored_cohort != true))"
         continue-on-error: true
@@ -220,8 +235,12 @@ jobs:
         run: |
           {
             echo "### BOHUN daily syntheses $DAY_FROM..$DAY_TO"
-            for f in contract fulltext embed pilot admit extract; do
+            for f in contract fulltext embed pilot extract; do
               echo "- **$f**: \`$(grep -ho 'KB_[A-Z_]* .*' "$RUNNER_TEMP/kb-daily/$f.log" 2>/dev/null | tail -1 | cut -c1-600)\`"
+            done
+            for f in admit_first admit; do
+              result=$(grep '^KB_ADMIT_RESULT ' "$RUNNER_TEMP/kb-daily/$f.log" 2>/dev/null | tail -1)
+              echo "- **$f**: \`${result:-no result}\`"
             done
             if [[ -f "$RUNNER_TEMP/kb-daily/pilot.log" ]]; then
               grep -E '^KB_INPUT_AUDIT ' "$RUNNER_TEMP/kb-daily/pilot.log" || true

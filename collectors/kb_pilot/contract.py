@@ -17,7 +17,7 @@ COLUMNS = {
     "knowledge.synthesis": ["id", "event_id", "active_version", "is_hidden"],
     "knowledge.synthesis_version": ["synthesis_id", "version", "headline", "what_happened", "sources", "context_sources",
                                     "generator"],
-    "knowledge.synthesis_admission": ["synthesis_id", "version", "decision", "reason_codes", "public_release"],
+    "knowledge.synthesis_admission": ["synthesis_id", "version", "decision", "reason_codes", "public_release", "decided_at"],
     "knowledge.topic": ["id", "slug"],
     "companies.company": ["id", "name"],  # read only for links at export time; never needed to write a synthesis
 }
