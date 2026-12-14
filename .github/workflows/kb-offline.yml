@@ -1,0 +1,23 @@
+name: KB pilot offline
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/kb-daily.yml'
+      - '.github/workflows/kb-offline.yml'
+      - 'collectors/kb_pilot/**'
+      - 'tests/kb_pilot/**'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Run pilot tests
+        run: python -B -m unittest discover -s tests/kb_pilot -t .

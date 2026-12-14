@@ -257,7 +257,7 @@ def main(argv=None):
     parser.add_argument("--run-ref", default=os.environ.get("GITHUB_RUN_ID"))
     parser.add_argument("--no-dossier-write", action="store_true", help="dry run: decide and print, write nothing")
     args, _ = parser.parse_known_args(argv)  # the workflow passes the pilot's flags too
-    cheap = FreeModel(Gemini(os.environ.get("GEMINI_API_KEY") or "unused", Ledger()))
+    cheap = FreeModel(Gemini(None, Ledger(), request_only=True), paid=False)
     if not cheap.enabled:
         print("KB_ADMIT_RESULT " + canonical({"stop": "NO_FREE_PROVIDER"}))
         return 1
