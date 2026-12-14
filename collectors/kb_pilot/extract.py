@@ -323,7 +323,7 @@ def main(argv=None):
     parser.add_argument("--run-ref", default=os.environ.get("GITHUB_RUN_ID"))
     args, _ = parser.parse_known_args(argv)  # the workflow passes the pilot's flags too
     # Gemini only builds the request body for the free Gemini tier; paid Gemini is never called here.
-    cheap = FreeModel(Gemini(os.environ.get("GEMINI_API_KEY") or "unused", Ledger()))
+    cheap = FreeModel(Gemini(None, Ledger(), request_only=True), paid=False)
     if not cheap.enabled:
         print("KB_EXTRACT_RESULT " + canonical({"stop": "NO_FREE_PROVIDER"}))
         return 1

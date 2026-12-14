@@ -850,9 +850,10 @@ def run(cur, model, items, companies_by_event, doctrine_records, out_dir, fetche
                          lambda ev, output, info: ev.update(output=merge_writer(output, ev["composed"]), winfo=info),
                          cheap)
         else:
-            live = phase(live, lambda ev: model.request(WRITER_SYSTEM, writer_packet(ev["items"], ev["facts"]),
+            writer = cheap if searcher is not None else model
+            live = phase(live, lambda ev: writer.request(WRITER_SYSTEM, writer_packet(ev["items"], ev["facts"]),
                                                         WRITER_SCHEMA, max_output=6000, step="writer"),
-                         lambda ev, output, info: ev.update(output=output, winfo=info))
+                         lambda ev, output, info: ev.update(output=output, winfo=info), writer)
     except BudgetStop as stop:  # finished events are kept; unfinished ones are marked
         result["stop"] = str(stop)
         live = [ev for ev in evs if "output" in ev]
@@ -959,8 +960,10 @@ def main(argv=None):
     out_dir.mkdir(parents=True, exist_ok=True)
     doctrine_records = json.loads(DOCTRINE.read_text(encoding="utf-8"))["records"]
     ledger = Ledger(cap=int(os.environ.get("KB_CAP_MICRO_USD") or CAP_MICRO_USD))
-    model = Gemini(os.environ.get("GEMINI_API_KEY"), ledger, batch=args.batch)
-    cheap = FreeModel(model)  # free model when CLOUDFLARE_* secrets exist, Gemini otherwise (KB_PAID_GEMINI=0: never)
+    paid = os.environ.get("KB_PAID_GEMINI", "1") != "0"
+    model = Gemini(os.environ.get("GEMINI_API_KEY") if paid else None, ledger, batch=args.batch,
+                   request_only=not paid)
+    cheap = FreeModel(model, paid=paid)
     searcher = FreeSearch.from_env() if os.environ.get("KB_RESEARCH", "gemini") == "free" else None
     with connect() as conn:
         with conn.cursor() as cur:

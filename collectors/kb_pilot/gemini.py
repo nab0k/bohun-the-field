@@ -141,10 +141,11 @@ RETRY_503_DELAYS = (0, 60, 120)
 
 class Gemini:
     def __init__(self, key, ledger, transport=http_post, thinking="low", getter=http_get, sleep=time.sleep,
-                 batch=False):
-        if not key:
+                 batch=False, *, request_only=False):
+        if not key and not request_only:
             raise BudgetStop("GEMINI_API_KEY_ABSENT")
-        self.key, self.ledger, self.transport, self.thinking = key, ledger, transport, thinking
+        self.key = None if request_only else key
+        self.ledger, self.transport, self.thinking = ledger, transport, thinking
         self.getter, self.sleep, self.batch = getter, sleep, batch
         self.batches = []
 
@@ -232,6 +233,8 @@ class Gemini:
             return self._direct(req)
 
     def _post(self, url, body, reserve, grounded, label, uncertain):
+        if not self.key:
+            raise BudgetStop("GEMINI_PAID_DISABLED")
         self.ledger.reserve(reserve, grounded)  # once: a 503 is not billed, so a retry must not reserve again
         for delay in RETRY_503_DELAYS:
             if delay:

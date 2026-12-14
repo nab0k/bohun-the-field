@@ -1,14 +1,16 @@
 """KB_RESEARCH=free: research from free search and a free model, never from paid Gemini (HTTP 402 on 23.11.2026)."""
 import json
+import os
 import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
+from unittest.mock import MagicMock, Mock, patch
 
 from collectors.kb_pilot import free_research, pilot
 from collectors.kb_pilot.free import FreeModel
 from collectors.kb_pilot.free_research import FreeSearch, exa, tavily
-from collectors.kb_pilot.gemini import Gemini, Ledger
+from collectors.kb_pilot.gemini import BudgetStop, Gemini, Ledger
 from tests.kb_pilot.test_pilot import (DOCTRINE, ITEMS, RESEARCH, SHORT, FakeCursor, Scripted, fake_pages, one_group,
                                        openai_reply)
 
@@ -55,6 +57,29 @@ class SearchTest(unittest.TestCase):
 
 
 class NoPaidTest(unittest.TestCase):
+    def test_free_only_pilot_starts_without_paid_gemini(self):
+        empty = {"version": "fixture", "items": 0, "groups": 0, "events": [], "stop": "NO_EVENTS_IN_WINDOW"}
+        with tempfile.TemporaryDirectory() as output, patch.dict(
+            os.environ, {"KB_PAID_GEMINI": "0", "KB_RESEARCH": "free"}, clear=True
+        ), patch("collectors.synthesis.live.connect", return_value=MagicMock()), patch.object(
+            pilot, "select_input", return_value=[]
+        ), patch.object(pilot, "run", return_value=empty) as run, patch("builtins.print"):
+            status = pilot.main(["--day-from", "2026-12-14", "--day-to", "2026-12-14", "--out", output])
+        self.assertEqual(status, 0)
+        self.assertIsNone(run.call_args.args[1].key)
+        self.assertFalse(run.call_args.kwargs["cheap"].paid)
+
+    def test_request_only_client_cannot_dispatch_direct_or_batch(self):
+        transport = Mock()
+        gem = Gemini("ignored-fixture", Ledger(), transport=transport, batch=True, request_only=True)
+        request = gem.request("s", {}, {"type": "object"})
+        self.assertIn("generationConfig", request["body"])
+        with self.assertRaisesRegex(BudgetStop, "GEMINI_PAID_DISABLED"):
+            gem.many([request])
+        with self.assertRaisesRegex(BudgetStop, "GEMINI_PAID_DISABLED"):
+            gem.many([request, request])
+        transport.assert_not_called()
+
     def test_unanswered_request_fails_alone_when_paid_is_off(self):
         def busy(url, headers, body):
             raise urllib.error.HTTPError(url, 429, "busy", {}, None)
