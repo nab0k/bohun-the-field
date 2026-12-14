@@ -35,7 +35,14 @@ class Health(unittest.TestCase):
                          {"new": "new", "fail": "failing", "silent": "silent", "useless": "useless", "good": "healthy"})
         self.assertEqual(rows["fail"]["errors_streak"], 3)
         self.assertEqual((rows["good"]["usefulness"], rows["useless"]["usefulness"]), (0.333, 0.0))
-        self.assertEqual({k for k, v in rows.items() if v["action"] == "recheck"}, {"fail", "silent"})
+        self.assertEqual({k for k, v in rows.items() if v["action"] == "recheck"}, {"fail"})
+
+    def test_silent_feed_stays_eligible_for_its_next_publication(self):
+        channels = [("weekly", "https://weekly.example/feed", OLD)]
+        silent = H.assess(channels, polls("weekly", ["304", "ok", "304"]), {}, NOW, {"weekly"})[0]
+        resumed = H.assess(channels, polls("weekly", ["new", "304", "ok"]), {}, NOW, {"weekly"})[0]
+        self.assertEqual((silent["status"], silent["action"]), ("silent", None))
+        self.assertEqual((resumed["status"], resumed["action"]), ("healthy", None))
 
     def test_usefulness_weights_the_learning(self):
         q = {"types": 18, "layer1": 24, "layer3": 10, "section": 8}

@@ -42,18 +42,26 @@ RELAY_TIMEOUT = 30
 BUSY_PER_WEEK = 56      # 8 new entries a day: such a feed is also read by the 30-minute busy run
 TRACKING = re.compile(r"^(utm_[a-z]+|fbclid|gclid|mc_cid|mc_eid|ref|rss|cmpid)$", re.I)
 
+# A previously approved feed held solely for silence can still be polled.
 FEEDS_SQL = """
-select s.channel_id, s.canonical_url, d.rules_version, case when d.decision='accept' then d.record->'judge' end,
-       case when d.decision='accept' then d.reasons end,
-       p.etag, p.last_modified
+select s.channel_id, s.canonical_url, d.rules_version, d.record->'judge', d.reasons, p.etag, p.last_modified
 from source_discovery.source_state s
+left join lateral (select decision_id, candidate_url, decision, reasons, rules_version, decided_at, found_via
+                   from source_discovery.admission_decision a
+                   where a.channel_id = s.channel_id and s.status = 'on_hold'
+                   order by decision_id desc limit 1) h on true
 join lateral (select decision, rules_version, record, reasons from source_discovery.admission_decision a
-              where a.channel_id = s.channel_id order by decision_id desc limit 1) d on true
+              where a.channel_id = s.channel_id and (h.decision_id is null or a.decision_id < h.decision_id)
+              order by decision_id desc limit 1) d on d.decision = 'accept'
 left join lateral (select case when f.polled_at > now() - interval '1 day' then etag end as etag,
                           case when f.polled_at > now() - interval '1 day' then last_modified end as last_modified
                    from source_discovery.feed_poll f
                    where f.channel_id = s.channel_id and f.http_status = 200 order by polled_at desc limit 1) p on true
-where s.status = 'accepted' and s.delivery = 'feed'
+where s.delivery = 'feed'
+  and (s.status = 'accepted' or (s.status = 'on_hold'
+       and h.decision = 'hold' and h.reasons = '["health_silent"]'::jsonb
+       and h.found_via->>'layer' = 'health' and h.candidate_url = s.canonical_url
+       and h.rules_version = s.rules_version and h.decided_at = s.since))
   and not exists (select 1 from (select f.error, f.polled_at from source_discovery.feed_poll f
                                  where f.channel_id = s.channel_id order by f.polled_at desc limit 3) q
                   having count(*) = 3 and bool_and(q.error is not null and q.error <> 'robots')
