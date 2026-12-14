@@ -21,7 +21,7 @@ from pathlib import Path
 
 from ..synthesis.contracts import canonical, sha
 from .extract import WEAK_JUDGES, verifier_excludes
-from .pilot import numbers_in
+from .pilot import clean_signal_marker, is_non_english, numbers_in, strip_inline_refs
 from .publish import clean_sources, headline_of
 from .prompts import REVIEW_SCHEMA, REVIEW_SYSTEM
 
@@ -85,14 +85,32 @@ def rebuild(version, items, texts):
     out = dict(version)
     out["headline"] = headline_of(texts.get(0, ""))
     for section in MODEL_SECTIONS:
-        out[section] = " ".join(texts[n] for n, sec, _ in items if sec == section and n in texts) or None
+        joined = " ".join(texts[n] for n, sec, _ in items if sec == section and n in texts) or None
+        if joined:
+            joined = strip_inline_refs(joined)
+        if section == "bigger_picture" and joined:
+            joined = clean_signal_marker(joined)
+        out[section] = joined
     out["why_it_matters"] = out["why_it_matters"] or ""
     out["sources"] = clean_sources(version.get("sources"))
     return out
 
 
-def decide(version, items, texts, already_in_feed, published_so_far, max_publish=MAX_PUBLISH, relevant=True):
+def has_non_english_background(version):
+    for section in ("context", "supply_chain"):
+        for line in (version.get(section) or "").splitlines():
+            if is_non_english(line):
+                return True
+    return False
+
+
+def decide(version, items, texts, already_in_feed, published_so_far, max_publish=MAX_PUBLISH, relevant=True,
+           context_ok=True):
     reasons = [] if relevant else ["not_defence_relevant"]
+    if not context_ok:
+        reasons.append("foreign_context")
+    if has_non_english_background(version):
+        reasons.append("non_english_background")
     if not version.get("sources"):
         reasons.append("no_real_source")
     if not texts.get(0):
@@ -127,6 +145,7 @@ def review(cheap, sources_text, version, items):
     if first[0] != "ok" or not first[2].get("model") or first[2].get("model") in WEAK_JUDGES:
         return None  # a weak judge never publishes (run 41132169743: gemma admitted a thin brief); retried later
     relevant = (first[1] or {}).get("defence_relevant") is True
+    context_ok = (first[1] or {}).get("context_relevant") is not False
     keep, fixes, dropped = corrected(items, verdicts_of(first[1]), source_numbers)
     fixed = 0
     if fixes:
@@ -145,7 +164,7 @@ def review(cheap, sources_text, version, items):
         else:
             dropped += list(fixes)
     return keep, first[2].get("model"), {"sentences": len(items), "fixed": fixed, "dropped": len(set(dropped)),
-                                         "relevant": relevant}
+                                         "relevant": relevant, "context_ok": context_ok}
 
 
 def held(cur, limit, skip_ids=()):
@@ -245,7 +264,7 @@ def run(conn, cheap, limit=MAX_REVIEW, max_publish=MAX_PUBLISH, run_ref=None, dr
             stats["dropped"] += rs["dropped"]
             new = rebuild(row["v"], items, texts)
             decision, reasons = decide(new, items, texts, in_feed(cur, row["event_id"]), stats["published"],
-                                       max_publish, rs["relevant"])
+                                       max_publish, rs["relevant"], context_ok=rs.get("context_ok", True))
             for r in reasons:
                 stats["reasons"][r] = stats["reasons"].get(r, 0) + 1
             if not dry_run:
