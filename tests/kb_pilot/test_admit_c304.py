@@ -152,6 +152,57 @@ class C304AdmissionGuard(unittest.TestCase):
         self.assertEqual(accepted, {})
         self.assertEqual(stats["fixed"], 0)
 
+    def test_foreign_context_flag_blocks_publication(self):
+        original = article()
+        items = admit.review_items(original)
+        kept = {n: text for n, _, text in items}
+        decision, reasons = admit.decide(original, items, kept, False, 0, relevant=True, context_ok=False)
+        self.assertEqual(decision, "HOLD")
+        self.assertIn("foreign_context", reasons)
+
+    def test_review_propagates_context_relevant_false(self):
+        original = article()
+        items = admit.review_items(original)
+
+        class Provider:
+            name = "strong-test-model"
+
+        class Fake:
+            providers = [Provider()]
+            off = set()
+            def request(self, *args, **kwargs):
+                return {}
+            def free_many(self, requests, exclude=None):
+                return [("ok", {
+                    "defence_relevant": True,
+                    "context_relevant": False,
+                    "context_why": "UK submarine white paper unrelated to ACME depot",
+                    "verdicts": [{"n": n, "ok": True} for n, _, _ in items],
+                }, {"model": "strong-test-model"})]
+
+        _, _, stats = admit.review(Fake(), "ACME delivered equipment to the depot.", original, items)
+        self.assertFalse(stats["context_ok"])
+
+    def test_non_english_context_line_blocks_publication(self):
+        original = article()
+        original["context"] = (
+            "16 Nov 2026: Erster Angriff auf die Krim-Brücke, bei dem eine Einweg-Angriffsdrohne "
+            "den Bogen der Straßenbrücke traf."
+        )
+        items = admit.review_items(original)
+        kept = {n: text for n, _, text in items}
+        decision, reasons = self.decision(original, kept)
+        self.assertEqual(decision, "HOLD")
+        self.assertIn("non_english_background", reasons)
+
+    def test_rebuild_cleans_glued_signal_marker_in_bigger_picture(self):
+        original = article()
+        original["bigger_picture"] = "Manufacturing expands rapidly Signal: Higher sustainment capacity."
+        items = admit.review_items(original)
+        kept = {n: text for n, _, text in items}
+        final = admit.rebuild(original, items, kept)
+        self.assertEqual(final["bigger_picture"], "Manufacturing expands rapidly. Higher sustainment capacity.")
+
 
 class ContextSourcesCarry(unittest.TestCase):
     """C3-11 v21: admission writes a new version; the line links must come with it."""

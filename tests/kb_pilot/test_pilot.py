@@ -877,11 +877,13 @@ class GroupChunkTest(unittest.TestCase):
             return {"groups": [{"items": list(range(1, n + 1)), "programme": "X"}]}, {"cost_micro_usd": 5}
         items = [{"title": "t%d" % i, "outlet": "o", "published": "2026-10-29T00:00:00", "text": "x"} for i in range(90)]
         groups, meta = pilot.group_items(model, items)
-        self.assertEqual(calls, [40, 40, 10])
+        self.assertEqual(calls, [20, 20, 20, 20, 10])
         self.assertEqual(sorted(n for g in groups for n in g["items"]), list(range(1, 91)))
-        self.assertEqual(groups[0]["items"], list(range(1, 41)))
-        self.assertEqual(len(groups), 1 + 40 + 1)  # the failed chunk falls back to one group per item
-        self.assertEqual((meta["cost_micro_usd"], meta["fallback"]), (10, "invalid_grouping"))
+        self.assertEqual(groups[0]["items"], list(range(1, 21)))
+        self.assertEqual(len(groups), 4 + 20)  # 4 ok chunks + 1 failed chunk falling back to one group per item
+        self.assertEqual((meta["cost_micro_usd"], meta["fallback"], meta["chunks"], meta["failed_chunks"]),
+                         (20, "invalid_grouping", 5, 1))
+        self.assertEqual(meta["error"], "ValueError:MODEL_INCOMPLETE_OUTPUT")
 
 
 class AdmitTest(unittest.TestCase):
@@ -1261,3 +1263,89 @@ class FulltextTest(unittest.TestCase):
         pacer = fulltext.Pacer(clock=lambda: now[0], sleep=lambda s: (slept.append(s), now.__setitem__(0, now[0] + s)))
         pacer("a.example"); pacer("b.example"); pacer("a.example")
         self.assertEqual([round(s, 1) for s in slept], [2.0])
+
+
+class SynthesisHardening20261214(unittest.TestCase):
+    """14.12 C4SW-02: grouping chunk 20 + error visibility, broad-node block, non-English filter, Signal: cleanup."""
+
+    def test_broad_conflict_and_category_names_are_not_programmes(self):
+        from collectors.kb_pilot.dossier import is_generic
+        for bad in ("Russia-Ukraine conflict", "Ukraine", "NATO", "submarine", "ballistic missile submarine",
+                    "drone", "drones", "air defence", "missile", "Middle East"):
+            self.assertTrue(is_generic(bad), bad)
+        for good in ("F-35A", "PAC-3 MSE", "CV90", "KIZILELMA", "Tiger MkIII", "IRIS-T SLM"):
+            self.assertFalse(is_generic(good), good)
+
+    def test_is_non_english_catches_german_french_cyrillic_without_flagging_proper_nouns(self):
+        self.assertTrue(pilot.is_non_english(
+            "16 Nov 2026: Erster Angriff auf die Krim-Brücke, bei dem eine Einweg-Angriffsdrohne den Bogen der Straßenbrücke traf."
+        ))
+        self.assertTrue(pilot.is_non_english(
+            "Le Royaume-Uni sanctionne les entreprises derrière Rassvet pour leur soutien."
+        ))
+        self.assertTrue(pilot.is_non_english(
+            "Україна кодифікувала новий ударний безпілотник для ЗСУ."
+        ))
+        self.assertFalse(pilot.is_non_english(
+            "Embraer completed the first flight of the C-390 Millennium at Gavião Peixoto for the Netherlands."
+        ))
+        self.assertFalse(pilot.is_non_english(
+            "Rheinmetall completed the first center fuselage section in Düsseldorf and Weeze."
+        ))
+        self.assertFalse(pilot.is_non_english(
+            "Airbus Helicopters tested Tiger MkIII at Le Plessis-Robinson for the French Army."
+        ))
+
+    def test_compose_sections_skips_non_english_dossier_rows(self):
+        facts = [
+            {"id": "T1", "kind": "T", "status": "ok",
+             "row": {"date": "2026-11-16", "precision": "day",
+                     "what": "Erster Angriff auf die Krim-Brücke, bei dem eine Drohne den Bogen der Brücke traf",
+                     "commitment": "other"}},
+            {"id": "T2", "kind": "T", "status": "ok",
+             "row": {"date": "2026-12-09", "precision": "day",
+                     "what": "Luftwaffe initiated first F-35A flight training sorties in Arkansas",
+                     "commitment": "delivered"}},
+            {"id": "S1", "kind": "S", "status": "ok",
+             "row": {"upper": "A", "lower": "B",
+                     "note": "Lieferung von Komponenten für das System durch einen deutschen Hersteller"}},
+            {"id": "S2", "kind": "S", "status": "ok",
+             "row": {"upper": "Lockheed Martin", "lower": "Rheinmetall",
+                     "note": "Center fuselage sections manufactured in Weeze"}},
+        ]
+        comp = pilot.compose_sections(facts)
+        self.assertEqual(len(comp["context"]), 1)
+        self.assertIn("Luftwaffe", comp["context"][0]["text"])
+        self.assertEqual(len(comp["supply_chain"]), 1)
+        self.assertIn("Rheinmetall", comp["supply_chain"][0]["text"])
+
+    def test_clean_signal_marker_and_strip_refs(self):
+        raw = ("Germany is advancing its transition to fifth-generation combat aviation "
+               "Signal: Expanding multinational F-35 cooperation in Europe. [T1]")
+        out = {"what_happened": [], "context": [], "policy_direction": [],
+               "bigger_picture": [{"text": raw, "refs": ["T1"]}],
+               "supply_chain": [], "why_it_matters": []}
+        pilot.strip_refs(out)
+        self.assertEqual(
+            out["bigger_picture"][0]["text"],
+            "Germany is advancing its transition to fifth-generation combat aviation. "
+            "Expanding multinational F-35 cooperation in Europe.",
+        )
+        self.assertEqual(pilot.clean_signal_marker("Signal: Steady expansion."), "Steady expansion.")
+        self.assertEqual(
+            pilot.clean_signal_marker("Capacity rises Signal: increased production scale."),
+            "Capacity rises. Increased production scale.",
+        )
+        self.assertEqual(
+            pilot.strip_inline_refs("Suppliers monitor bomber output (N1, P1, S1) and T-7 deliveries [T2]."),
+            "Suppliers monitor bomber output and T-7 deliveries.",
+        )
+
+    def test_summary_exposes_grouping_diagnostics(self):
+        res = {"version": "kb-pilot-v1", "items": 20, "groups": 20,
+               "grouping": {"cost_micro_usd": 0, "chunks": 1, "failed_chunks": 1,
+                            "fallback": "invalid_grouping", "error": "RuntimeError:cloudflare_truncated"},
+               "events": []}
+        s = pilot.summary(res, pilot.Ledger())
+        self.assertEqual(s["grouping"]["failed_chunks"], 1)
+        self.assertEqual(s["grouping"]["error"], "RuntimeError:cloudflare_truncated")

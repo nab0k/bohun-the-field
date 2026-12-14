@@ -24,7 +24,8 @@ def node_key(name):
     return programme_key(name) or "x-" + hashlib.md5(name.encode()).hexdigest()[:10]
 
 
-# Names that are a role, not a thing: never a node (run 41041653349 kept 166 rows under "other").
+# Names that are a role, broad category, country or conflict — never a programme dossier
+# (run 41041653349 kept 166 rows under "other"; 12.12 syn-1630/1681/1679/1693 shared one conflict node).
 GENERIC = {"other", "others", "unknown", "none", "n a", "na", "programme", "program", "contract", "company",
            "companies", "government", "the government", "ministry of defence", "ministry of defense", "mod", "dod",
            "army", "navy", "air force", "military", "armed forces", "industry", "partners", "customer", "customers",
@@ -33,7 +34,21 @@ GENERIC = {"other", "others", "unknown", "none", "n a", "na", "programme", "prog
            "technology programme", "technology program",
            # C4SW-02: "core defence" and topic slugs ("uncrewed-systems") gathered foreign rows of many stories and gave
            # them to every event of the topic as its history (syn-1588 Argus got Swedish UUVs and Sudan's FH-95)
-           "core defence", "core defense", "defence", "defense", "defence industry", "defense industry"}
+           "core defence", "core defense", "defence", "defense", "defence industry", "defense industry",
+           # 14.12 C4SW-02: broad weapon categories, countries, alliances and wars are never a single programme dossier
+           "drone", "drones", "uav", "uavs", "uas", "fpv", "unmanned", "uncrewed", "counter-drone", "counter-uas",
+           "c-uas", "missile", "missiles", "ballistic missile", "cruise missile", "air defence", "air defense",
+           "air-defence", "air-defense", "submarine", "submarines", "ballistic missile submarine", "nuclear submarine",
+           "tank", "tanks", "artillery", "ammunition", "munitions", "radar", "radars", "satellite", "satellites",
+           "ship", "ships", "warship", "warships", "frigate", "destroyer", "aircraft", "fighter", "fighter jet",
+           "helicopter", "helicopters", "armoured vehicle", "armored vehicle", "armoured vehicles", "armored vehicles",
+           "cyber", "space", "nuclear", "logistics", "weapons", "sanctions", "procurement", "military aid",
+           "defence budget", "defense budget", "defence spending", "defense spending", "warfare", "electronic warfare",
+           "ukraine", "russia", "russia-ukraine", "russia-ukraine war", "russia-ukraine conflict",
+           "ukraine war", "ukraine conflict", "war in ukraine", "russian invasion of ukraine",
+           "middle east", "gaza", "nato", "eu", "european union", "europe", "european defence", "european defense",
+           "us", "usa", "united states", "china", "uk", "united kingdom", "germany", "france", "poland", "israel",
+           "iran", "taiwan", "indo-pacific", "black sea", "red sea", "africa", "arctic", "north atlantic"}
 
 
 def is_generic(name):
