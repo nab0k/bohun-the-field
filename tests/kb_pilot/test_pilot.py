@@ -426,14 +426,14 @@ class TemplateTest(unittest.TestCase):
         def broken(url, headers, body):
             raise urllib.error.HTTPError(url, 429, "busy", {}, None)
         gem = Gemini("k", Ledger(), Scripted([reply({"a": 1})]))
-        cheap = FreeModel(gem, account="a", token="t", transport=broken)
+        cheap = FreeModel(gem, account="a", token="t", transport=broken, paid=True)
         out, _ = cheap("s", {}, {"type": "object"}, step="structure")
         self.assertEqual(out, {"a": 1})
         self.assertEqual(cheap.stats["fallback"], {"cloudflare_http_429": 1, "paid_gemini": 1})
 
     def test_without_keys_everything_goes_to_gemini(self):
         gem = Gemini("k", Ledger(), Scripted([reply({"a": 1})]))
-        cheap = FreeModel(gem, account="", token="")
+        cheap = FreeModel(gem, account="", token="", paid=True)
         self.assertEqual(cheap("s", {}, {"type": "object"})[0], {"a": 1})
         self.assertEqual(cheap.stats["fallback"], {"free_disabled": 1, "paid_gemini": 1})
 
@@ -455,7 +455,7 @@ class IncompleteTest(unittest.TestCase):
         gem = Gemini("k", Ledger(), Scripted([reply({"headline": "h", "lead": "l", "what_happened": [{"text": "x", "refs": ["N1"]}],
                                                      "bigger_picture": [], "why_it_matters": [], "companies": []})]))
         empty = {"headline": "", "lead": "", "what_happened": [], "bigger_picture": [], "why_it_matters": [], "companies": []}
-        cheap = FreeModel(gem, account="a", token="t", transport=Scripted([openai_reply(empty)]))
+        cheap = FreeModel(gem, account="a", token="t", transport=Scripted([openai_reply(empty)]), paid=True)
         out, _ = cheap("s", {}, SHORT_WRITER_SCHEMA, step="writer")
         self.assertEqual(out["headline"], "h")
         self.assertEqual(cheap.stats["fallback"], {"cloudflare_incomplete": 1, "paid_gemini": 1})
