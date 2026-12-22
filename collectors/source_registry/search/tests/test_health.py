@@ -44,6 +44,14 @@ class Health(unittest.TestCase):
         self.assertEqual((silent["status"], silent["action"]), ("silent", None))
         self.assertEqual((resumed["status"], resumed["action"]), ("healthy", None))
 
+    def test_rate_limit_keeps_the_existing_grant(self):
+        channels = [(key, f"https://{key}.example/feed", OLD) for key in ("limited", "peer")]
+        limited = [(channel, at, 429, "http_429", new_items, run_id)
+                   for channel, at, _, _, new_items, run_id in polls("limited", ["err"] * 3)]
+        rows = H.assess(channels, limited + polls("peer", ["ok"] * 3), {}, NOW, {"limited", "peer"})
+        self.assertEqual((rows[0]["status"], rows[0]["reason"], rows[0]["action"]),
+                         ("failing", "rate_limited", None))
+
     def test_usefulness_weights_the_learning(self):
         q = {"types": 18, "layer1": 24, "layer3": 10, "section": 8}
         g = {"types": 14, "layer1": 16, "layer3": 10, "section": 0}

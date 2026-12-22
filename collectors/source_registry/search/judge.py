@@ -104,7 +104,7 @@ class Judge:
     def __bool__(self):
         return any(p[0] not in self.off for p in self.providers)
 
-    def __call__(self, host, name, pairs, prompt=None):
+    def __call__(self, host, name, pairs, prompt=None, *, free_gemini_only=False):
         """pairs: [(url, label)] from the home page. Returns a verdict with "by" = provider, or None.
         prompt: another template with the same fields (the YouTube channel judge, A4SC-02)."""
         pairs = [(u, (lbl or "").strip()[:140]) for u, lbl in pairs if u and (lbl or "").strip()][:40]
@@ -115,6 +115,8 @@ class Judge:
                                lines="\n".join(f"- {lbl} <{u}>" for u, lbl in pairs))
         for p in self.providers:
             if p[0] in self.off:
+                continue
+            if free_gemini_only and p[0] == "gemini" and p[2] != os.environ.get("GEMINI_FREE_API_KEY"):
                 continue
             gap = self.pause if self.pause is not None else PACE.get(p[0], 2.0)
             wait = self._last.get(p[0], 0.0) + gap - time.time()

@@ -4,6 +4,7 @@ import sys
 import unittest
 import urllib.error
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -48,6 +49,16 @@ def judge_says(answer):
 
 
 class Parse(unittest.TestCase):
+    def test_health_review_uses_only_an_explicitly_free_gemini_key(self):
+        verdict = '{"specialised": true, "type": "media", "defence_section": null, "confidence": 0.9}'
+        pairs = [(f"https://s.example/{i}", f"Headline {i}") for i in range(6)]
+        with patch.dict(J.os.environ, {"GEMINI_FREE_API_KEY": "free-test-key"}):
+            for key, accepted in (("general-test-key", False), ("free-test-key", True)):
+                with self.subTest(key=key):
+                    j = J.Judge(providers=[("gemini", None, key, "m")], ask=lambda p, prompt: verdict, pause=0)
+                    self.assertEqual(j("s.example", "S", pairs, free_gemini_only=True) is not None, accepted)
+                    self.assertEqual(j.used.get("gemini", 0), int(accepted))
+
     def test_parse_keeps_only_listed_section_and_known_type(self):
         links = {"https://n.example/defence/"}
         v = J.parse('{"specialised": false, "type": "media", "defence_section": "https://n.example/defence/", '

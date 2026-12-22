@@ -15,7 +15,7 @@ import json
 from collections import defaultdict
 from eligibility import can_poll
 
-RULES = "a6sh-0.3"
+RULES = "a6sh-0.4"
 NEW_DAYS, MIN_POLLS, FAIL_STREAK, SILENT_DAYS, USELESS_ITEMS = 3, 3, 3, 7, 20
 POLL_WINDOW = dt.timedelta(hours=2)
 
@@ -75,6 +75,8 @@ def assess(channels, polls, items, now, eligible_ids):
             status = "failing"
             if not all(successful_runs[run] - {channel} for run in failed_runs):
                 reason = "transport_unconfirmed"
+            elif ps[0][2] == 429:
+                reason = "rate_limited"
         elif (age >= dt.timedelta(days=SILENT_DAYS) and (last_new is None or now - last_new > dt.timedelta(days=SILENT_DAYS))
               and ps[0][3] is None and ps[0][2] in (200, 304) and now - ps[0][1] <= 2 * POLL_WINDOW):
             status = "silent"

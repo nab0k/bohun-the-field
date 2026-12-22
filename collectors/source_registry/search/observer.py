@@ -223,7 +223,8 @@ def review_delivery(obs):
     if JUDGE and not obs.get("judge_attempted"):
         host = urlsplit(obs["delivery_url"]).hostname or ""
         pairs = [(item.get("url"), item["title"]) for item in obs["items"] if item.get("title")]
-        verdict = JUDGE(host, obs.get("site_name"), pairs)
+        judge_options = {"free_gemini_only": True} if obs["candidate"].get("health_recheck") else {}
+        verdict = JUDGE(host, obs.get("site_name"), pairs, **judge_options)
         if verdict:
             obs["judge"] = verdict
             if verdict.get("specialised") is False:
