@@ -41,6 +41,32 @@ class SearchTest(unittest.TestCase):
     def test_no_keys_means_no_search(self):
         s = FreeSearch.from_env(env={})
         self.assertEqual(s("x"), [])
+        self.assertEqual(s.stats["skipped_unavailable"], 1)
+
+    def test_quota_refusals_stop_each_provider_for_the_rest_of_the_run(self):
+        exa_down = Mock(side_effect=urllib.error.HTTPError("exa", 402, "payment required", {}, None))
+        tavily_down = Mock(side_effect=urllib.error.HTTPError("tavily", 432, "credit limit", {}, None))
+        search = FreeSearch([("exa", exa_down), ("tavily", tavily_down)])
+        for n in range(80):
+            self.assertEqual(search(f"topic {n}"), [])
+        exa_down.assert_called_once()
+        tavily_down.assert_called_once()
+        self.assertEqual(search.stats["queries"], 1)
+        self.assertEqual(search.stats["attempts"], {"exa": 1, "tavily": 1})
+        self.assertEqual(search.stats["disabled"], {"exa": 402, "tavily": 432})
+        self.assertEqual(search.stats["skipped_unavailable"], 79)
+        self.assertEqual(search.stats["skipped_cap"], 0)
+
+    def test_disabled_provider_is_skipped_but_temporary_refusal_is_retried(self):
+        exa_down = Mock(side_effect=urllib.error.HTTPError("exa", 402, "payment required", {}, None))
+        tavily_search = Mock(side_effect=[urllib.error.HTTPError("tavily", 429, "busy", {}, None), SOURCES])
+        search = FreeSearch([("exa", exa_down), ("tavily", tavily_search)])
+        self.assertEqual(search("first"), [])
+        self.assertEqual(search("second"), SOURCES)
+        exa_down.assert_called_once()
+        self.assertEqual(search.stats["attempts"], {"exa": 1, "tavily": 2})
+        self.assertEqual(search.stats["by_provider"], {"tavily": 1})
+        self.assertEqual(search.stats["disabled"], {"exa": 402})
 
     def test_provider_shapes(self):
         seen = []
