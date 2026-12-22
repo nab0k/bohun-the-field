@@ -535,6 +535,12 @@ def admit(conn, observations, now=None, redecide=(), recheck=(), audit=()):
             json.loads(previous[4] or "[]"))
         if old:
             rec["review_channel_id"] = old
+        if previous and obs["candidate"].get("health_recheck") and (
+            rec["decision"] == "retry" or rec["reason_codes"] == ["no_judge"]
+        ):
+            counts["retry"] += 1
+            results.append({**rec, "decision": "retry"})
+            continue
         if previous and not confirmed and rec["decision"] == "retry" and expected:
             stype, delivery, country, language = previous[6:]
             rec.update(decision="hold", reason_codes=["audit_transient", *rec["reason_codes"]],

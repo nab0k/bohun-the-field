@@ -231,18 +231,43 @@ def company_candidates(ctx, known, n=COMPANY_PER_DAY):
     return out
 
 
-def recheck_candidates(conn, n=RECHECK_PER_DAY, days=RECHECK_AFTER_DAYS, no_judge_hours=NO_JUDGE_AFTER_HOURS):
-    """Reserve half the existing quota for due quick retries, then fill it with other reviews."""
-    now = dt.datetime.now(dt.timezone.utc)
+def health_recheck_candidates(conn, cutoff, attempts, limit):
+    """Pick current access holds, oldest first among channels with comparable review history."""
+    rows = conn.execute(
+        "SELECT s.channel_id, s.canonical_url, s.since FROM source_state s JOIN admission_decision d "
+        "ON d.decision_id=(SELECT max(a.decision_id) FROM admission_decision a WHERE a.channel_id=s.channel_id) "
+        "WHERE s.status='on_hold' AND s.delivery='feed' AND d.decision='hold' "
+        "AND json_extract(d.reasons_json, '$[0]')='health_failing' AND json_array_length(d.reasons_json)=1 "
+        "AND json_extract(d.found_via, '$.layer')='health' AND d.decided_at=s.since "
+        "AND d.candidate_url=s.canonical_url AND s.since<=?", (cutoff,)).fetchall()
+
+    def order(row):
+        channel, _, since = row
+        attempt = attempts.get(channel)
+        if attempt is not None and attempt < A.parse_date(since):
+            attempt = None
+        return (attempt is not None, attempt, since, channel)
+
+    return sorted(rows, key=order)[:limit]
+
+
+def recheck_candidates(conn, n=RECHECK_PER_DAY, days=RECHECK_AFTER_DAYS, no_judge_hours=NO_JUDGE_AFTER_HOURS,
+                       attempts=None, now=None):
+    """Reserve part of the existing quota for access holds and keep the quick retry reservation."""
+    if n <= 0:
+        return []
+    now = now or dt.datetime.now(dt.timezone.utc)
     cutoff = (now - dt.timedelta(days=days)).isoformat()
     quick = (now - dt.timedelta(hours=no_judge_hours)).isoformat()
+    health = health_recheck_candidates(conn, quick, attempts or {}, max(1, n // 4))
     disputed = [u for (u,) in conn.execute("SELECT candidate_url FROM candidate_seen WHERE last_decision='disputed' "
                                            "ORDER BY decided_at LIMIT ?", (n,)).fetchall()]
     held = conn.execute(
         "SELECT candidate_url, (reasons LIKE '%no_judge%' OR reasons LIKE '%audit_transient%') AS quick "
         "FROM (SELECT s.candidate_url, s.decided_at, (SELECT d.reasons_json FROM admission_decision d "
         " WHERE d.candidate_url=s.candidate_url ORDER BY d.decision_id DESC LIMIT 1) reasons FROM candidate_seen s "
-        " WHERE s.last_decision='hold') WHERE reasons NOT LIKE '%no_news_site%' AND "
+        " WHERE s.last_decision='hold') WHERE reasons NOT LIKE '%no_news_site%' "
+        "AND coalesce(json_extract(reasons, '$[0]'), '') <> 'health_failing' AND "
         "(decided_at < ? OR ((reasons LIKE '%no_judge%' OR reasons LIKE '%audit_transient%') AND decided_at < ?)) "
         "ORDER BY quick DESC, decided_at, candidate_url LIMIT ?",
         (cutoff, quick, n)).fetchall()
@@ -256,9 +281,16 @@ def recheck_candidates(conn, n=RECHECK_PER_DAY, days=RECHECK_AFTER_DAYS, no_judg
     fast = {u for u, is_quick in held if is_quick}
     reserved = [u for u, is_quick in held if is_quick][:max(1, n // 2)]
     urls = list(dict.fromkeys(reserved + disputed + general + [u for u, _ in held]))[:n]
-    # prefilter: a recheck goes through the judge again (0.6: a no_judge hold must not pass on keywords alone)
+    # Exact access holds use channel state, including older holds without a usable candidate_seen entry.
     candidates = {}
+    for channel, url, _ in health:
+        candidate = review_candidate(conn, url, channel, "recheck")
+        candidate.update(decision_url=url, priority_recheck=True, health_recheck=True)
+        candidates[candidate["url"]] = candidate
+    # A generic recheck still goes through admission and the existing judge policy.
     for url in urls:
+        if len(candidates) >= n:
+            break
         row = conn.execute("SELECT channel_id FROM candidate_seen WHERE candidate_url=?", (url,)).fetchone()
         candidate = review_candidate(conn, url, row[0] if row else None, "recheck")
         candidate["decision_url"] = url
@@ -365,9 +397,10 @@ def main(argv=None):
                 "wikidata": gaps(P.wikidata_jobs(list(europe), ctx["done"])),
                 "similar": gaps(P.similar_jobs(accepted_sites(conn), ctx["done"])) if exa else []}
         todo = C.assign_engines(P.plan_cycle(jobs, C.QUOTAS, ctx["done"]), C.GEMINI_SHARE, jina_share)
-        again = recheck_candidates(conn)
+        again = recheck_candidates(conn, attempts=pg_sync.last_audit_attempts(pg, "recheck_channels"))
         priority = channel_audits(conn)
-        regular = audit_candidates(conn, AUDIT_PER_DAY - len(priority), exclude={ch for _, ch in priority},
+        excluded_audits = {ch for _, ch in priority} | {c.get("expected_channel_id") for c in again}
+        regular = audit_candidates(conn, AUDIT_PER_DAY - len(priority), exclude=excluded_audits,
                                    attempts=pg_sync.last_audit_attempts(pg))
         audit = priority + regular
         prioritized_urls = {c["url"] for c, _ in priority}
@@ -378,7 +411,8 @@ def main(argv=None):
                 "learning": {**learned, "quotas": C.QUOTAS, "asleep": len(asleep)},
                 "state_rows": ctx["state_rows"], "events": len(ctx["events"]),
                 "reviews": {"audit": len(audit), "priority_audit": len(priority),
-                            "rechecks": len(again), "priority_rechecks": len(fast_rechecks)}}
+                            "rechecks": len(again), "priority_rechecks": len(fast_rechecks),
+                            "health_rechecks": sum(bool(c.get("health_recheck")) for c in again)}}
         print(json.dumps({"run": run_id, **plan, "health": health}))
         if a.dry_run:
             return

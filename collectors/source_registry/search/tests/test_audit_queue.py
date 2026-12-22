@@ -79,6 +79,50 @@ class AuditQueue(unittest.TestCase):
         self.assertTrue(all(c["priority_recheck"] for c in candidates[:4]))
         self.assertTrue(all(not c["priority_recheck"] for c in candidates[4:]))
 
+    def test_health_holds_are_reserved_and_rotated_with_a_full_generic_queue(self):
+        for n in range(8):
+            quick = f"quick-{n}"
+            url = self.channel(quick, status="on_hold")
+            self.conn.execute("INSERT INTO candidate_seen VALUES (?,?,?,?,?)", (url, "hold", SINCE, 0, quick))
+            self.conn.execute(
+                "INSERT INTO admission_decision(candidate_url,channel_id,decision,reasons_json,record_json,"
+                "rules_version,decided_at) VALUES (?,?,'hold',?,'{}',?,?)",
+                (url, quick, json.dumps(["audit_transient"]), A.RULES_VERSION, SINCE))
+        names = ("old-attempt", "new-attempt", "untried", "recent-hold", "changed-decision")
+        for channel in names:
+            url = self.channel(channel, status="on_hold")
+            at = NOW.isoformat() if channel == "recent-hold" else SINCE
+            self.conn.execute("UPDATE source_state SET since=? WHERE channel_id=?", (at, channel))
+            self.conn.execute(
+                "INSERT INTO admission_decision(candidate_url,channel_id,decision,reasons_json,record_json,"
+                "rules_version,decided_at,found_via) VALUES (?,?,'hold',?,'{}',?,?,?)",
+                (url, channel, json.dumps(["health_failing"]), R.H.RULES, at, json.dumps({"layer": "health"})))
+        self.conn.execute(
+            "INSERT INTO admission_decision(candidate_url,channel_id,decision,reasons_json,record_json,"
+            "rules_version,decided_at) VALUES (?,?,'reject','[]','{}',?,?)",
+            ("https://publisher.example/changed-decision/feed", "changed-decision", A.RULES_VERSION, NOW.isoformat()))
+        candidates = R.recheck_candidates(self.conn, n=8, now=NOW, attempts={
+            "old-attempt": NOW - dt.timedelta(days=3), "new-attempt": NOW - dt.timedelta(days=1)})
+        self.assertEqual(len(candidates), 8)
+        self.assertEqual([c["expected_channel_id"] for c in candidates if c.get("health_recheck")],
+                         ["untried", "old-attempt"])
+        self.assertTrue(all(c["priority_recheck"] for c in candidates[:6]))
+        self.assertEqual([c["expected_channel_id"] for c in candidates[2:6]], [f"quick-{n}" for n in range(4)])
+
+    def test_inconclusive_health_check_stays_in_the_access_queue(self):
+        url = self.channel("access", status="on_hold")
+        candidate = R.review_candidate(self.conn, url, "access", "recheck")
+        candidate.update(decision_url=url, health_recheck=True)
+        self.conn.execute("INSERT INTO candidate_seen VALUES (?,?,?,?,?)", (url, "hold", SINCE, 0, "access"))
+        for decision, reason in (("hold", "no_judge"), ("retry", "transient_error")):
+            with patch.object(A, "decide", return_value={"decision": decision, "reason_codes": [reason]}):
+                counts, results = A.admit(self.conn, [{"candidate": candidate}], NOW, recheck={url})
+            self.assertEqual(counts["retry"], 1)
+            self.assertEqual(results, [{"decision": "retry", "reason_codes": [reason],
+                                       "review_channel_id": "access"}])
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM admission_decision").fetchone()[0], 0)
+        self.assertEqual(self.conn.execute("SELECT status FROM source_state").fetchone()[0], "on_hold")
+
     def test_priority_observation_precedes_search_and_reports_a_limit(self):
         self.channel("a")
         self.channel("b")
