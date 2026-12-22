@@ -281,7 +281,7 @@ def valid_groups(answer, n):
 # polls or non-defence news, each spending research and writer calls). Missing or unknown kind counts as an event.
 SKIP_KINDS = {"analysis": "not_an_event", "off_topic": "not_defence_relevant"}
 
-GROUP_CHUNK = 40  # 158 items in one grouping call cut the answer (run 41090801240: MODEL_INCOMPLETE_OUTPUT)
+GROUP_CHUNK = 20  # 40 items in one grouping call cut Cloudflare JSON (11.12 C4SW-02: invalid_grouping)
 
 
 def group_chunk(model, items, known_programmes, topics):
@@ -304,9 +304,12 @@ def group_chunk(model, items, known_programmes, topics):
 
 def group_items(model, items, known_programmes=(), topics=()):
     """Group in chunks of GROUP_CHUNK items (in time order); item numbers stay global."""
-    groups, meta = [], {"cost_micro_usd": 0}
+    groups, meta = [], {"cost_micro_usd": 0, "chunks": 0, "failed_chunks": 0}
     for start in range(0, len(items), GROUP_CHUNK):
         part, m = group_chunk(model, items[start:start + GROUP_CHUNK], known_programmes, topics)
+        meta["chunks"] += 1
+        if m.get("fallback"):
+            meta["failed_chunks"] += 1
         for g in part:
             g["items"] = [n + start for n in g["items"]]
         groups += part
@@ -448,10 +451,62 @@ def human_date(day, precision):
     return "%d %s %s" % (int(d), MONTHS[int(m) - 1], y)
 
 
+_CYRILLIC_WORD = re.compile(r"[А-Яа-яЁёІіЇїЄєҐґ]{2,}")
+_LATIN_WORD = re.compile(r"[a-zäöüßàâçéèêëîïôùûüñáíóúąćęłńóśźż]+")
+_EN_STOP = {"the", "of", "and", "to", "in", "for", "with", "that", "from", "by", "was", "were", "has", "have",
+            "are", "is", "will", "on", "at", "its", "this", "as", "an"}
+_NON_EN_STOPS = (
+    # German (12.12 syn-1630/1681/1679/1693 leaked German Crimean Bridge lines into English syntheses)
+    {"der", "die", "das", "den", "dem", "des", "ein", "eine", "einer", "eines", "einem", "einen", "und", "auf",
+     "bei", "mit", "für", "über", "von", "zum", "zur", "wurde", "wurden", "wird", "sind", "hat", "haben", "nicht",
+     "nach", "durch", "auch", "sich", "als", "gegen"},
+    # French
+    {"le", "la", "les", "des", "une", "pour", "avec", "dans", "sur", "par", "est", "sont", "ont", "qui", "que",
+     "aux", "cette", "cet", "pas", "plus", "entre", "selon", "contre", "sous", "depuis"},
+    # Spanish / Italian
+    {"el", "los", "las", "una", "para", "con", "por", "del", "que", "entre", "según", "contra", "sobre", "desde",
+     "della", "delle", "degli", "nel", "nella", "che", "per", "sono", "stato", "stata", "dopo"},
+    # Polish
+    {"się", "jest", "oraz", "przez", "dla", "który", "która", "które", "został", "została", "zostały", "będzie",
+     "przed", "podczas", "między"},
+)
+
+
+def is_non_english(text):
+    """True when a sentence is clearly written in another language (not English with foreign proper nouns)."""
+    if not text:
+        return False
+    if len(_CYRILLIC_WORD.findall(text)) >= 3:
+        return True
+    words = _LATIN_WORD.findall(text.lower())
+    if len(words) < 4:
+        return False
+    en_hits = sum(1 for w in words if w in _EN_STOP)
+    for stops in _NON_EN_STOPS:
+        hits = sum(1 for w in words if w in stops)
+        if hits >= 3 and hits > en_hits:
+            return True
+    return False
+
+
+def clean_signal_marker(text):
+    """Remove raw 'Signal:' prompt artifacts glued into bigger_picture (14.12: 8 live syntheses including syn-1749)."""
+    if not text or "Signal:" not in text:
+        return text
+    text = re.sub(r"(?<=[A-Za-z0-9)%”\"'])\s+Signal:\s+([a-z])", lambda m: ". " + m.group(1).upper(), text)
+    text = re.sub(r"(?<=[A-Za-z0-9)%”\"'])\s+Signal:\s+", ". ", text)
+    text = re.sub(r"([.!?;—-])\s+Signal:\s+([a-z])", lambda m: m.group(1) + " " + m.group(2).upper(), text)
+    text = re.sub(r"([.!?;—-])\s+Signal:\s+", r"\1 ", text)
+    text = re.sub(r"^\s*Signal:\s+([a-z])", lambda m: m.group(1).upper(), text)
+    text = re.sub(r"^\s*Signal:\s+", "", text)
+    return text.strip()
+
+
 def compose_sections(facts):
     """Context, supply chain and policy sentences written by code from verified rows (no model, no invention)."""
     ok = [f for f in facts if f["status"] == "ok" and isinstance(f.get("row"), dict)]
-    chron = sorted([f for f in ok if f["kind"] == "T"], key=lambda f: f["row"].get("date") or "")
+    chron = sorted([f for f in ok if f["kind"] == "T" and not is_non_english((f["row"].get("what") or ""))],
+                   key=lambda f: f["row"].get("date") or "")
     seen, unique = set(), []
     for f in chron:  # one line per date
         if f["row"].get("date") not in seen:
@@ -467,7 +522,7 @@ def compose_sections(facts):
         context.append({"text": "%s: %s%s." % (human_date(r.get("date"), r.get("precision")), what,
                                                " (%s)" % money if money else ""), "refs": [f["id"]]})
     supply = []
-    for f in [f for f in ok if f["kind"] == "S"][:3]:
+    for f in [f for f in ok if f["kind"] == "S" and not is_non_english((f["row"].get("note") or ""))][:3]:
         r = f["row"]
         note = (r.get("note") or "").strip().rstrip(".")
         if norm(r.get("lower") or "") and norm(r.get("lower"))[:40] in norm(note):
@@ -529,7 +584,12 @@ def numbers_in(text):
     return out
 
 
-REF_MARK = re.compile(r"\s*\[(?:[A-Z]\d+(?:,\s*)?)+\]")
+REF_MARK = re.compile(r"\s*(?:\[(?:[A-Z]\d+(?:,\s*)?)+\]|\((?:[NPTSRD]\d{1,2}(?:,\s*)?)+\))")
+
+
+def strip_inline_refs(text):
+    """Remove bracketed [T1] or parenthesized (N1, P1) internal fact-ID markers from prose."""
+    return REF_MARK.sub("", text or "").strip()
 
 
 REF_ID = re.compile(r"\b[A-Z]\d+\b")
@@ -559,10 +619,13 @@ def normalize_output(output):
 
 
 def strip_refs(output):
-    """References live in refs; bracketed ids the model repeats inside the text are removed."""
+    """References live in refs; bracketed or parenthesized ids the model repeats inside the text are removed."""
     for sec in SECTIONS:
         for s in output.get(sec) or []:
-            s["text"] = REF_MARK.sub("", s.get("text") or "").strip()
+            text = strip_inline_refs(s.get("text") or "")
+            if sec == "bigger_picture":
+                text = clean_signal_marker(text)
+            s["text"] = text
 
 
 def check_text(output, facts):
@@ -773,7 +836,10 @@ def run(cur, model, items, companies_by_event, doctrine_records, out_dir, fetche
     groups, gmeta = group_items(cheap, items, store.known_names(), topic_slugs())
     result = {"version": PILOT_VERSION, "model": MODEL, "price_version": PRICE_VERSION, "items": len(items),
               "groups": len(groups), "grouping": {"cost_micro_usd": gmeta["cost_micro_usd"],
-                                                  "fallback": gmeta.get("fallback")}, "events": []}
+                                                  "chunks": gmeta.get("chunks", 0),
+                                                  "failed_chunks": gmeta.get("failed_chunks", 0),
+                                                  "fallback": gmeta.get("fallback"),
+                                                  "error": gmeta.get("error")}, "events": []}
     evs = []
     for g in groups:
         ev_items = [items[n - 1] for n in g["items"]]
@@ -906,6 +972,7 @@ def summary(result, ledger):
             reasons[r] = reasons.get(r, 0) + 1
     facts = [f for e in result["events"] for f in e.get("facts") or []]
     return {"version": result["version"], "items": result["items"], "groups": result["groups"],
+            "grouping": result.get("grouping"),
             "outcomes": outcomes, "reasons": reasons, "spent_micro_usd": ledger.spent, "model_calls": ledger.calls,
             "spent_by_step": ledger.steps, "search_queries": ledger.search_queries, "free": result.get("free"),
             "research_mode": result.get("research_mode", "gemini"), "free_search": result.get("free_search"),
@@ -1025,8 +1092,17 @@ def main(argv=None):
     result["spent_by_step"] = ledger.steps
     (out_dir / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     print("KB_PILOT_RESULT " + canonical(summary(result, ledger)))
+    grouping = result.get("grouping") or {}
+    if grouping.get("failed_chunks"):
+        print("::warning::KB_PILOT grouping failed on %d/%d chunks (%s)" % (
+            grouping.get("failed_chunks", 0), grouping.get("chunks", 0),
+            grouping.get("error") or grouping.get("fallback") or "unknown"))
+    events = result.get("events") or []
+    err_count = sum(1 for e in events if e.get("outcome") == "error")
     if all_events_failed(result):
-        print("::error::KB_PILOT all %d events failed: no new drafts this run" % len(result["events"]))
+        print("::error::KB_PILOT all %d events failed: no new drafts this run" % len(events))
+    elif events and err_count * 2 >= len(events):
+        print("::warning::KB_PILOT high event error rate: %d/%d failed" % (err_count, len(events)))
     return 1 if (result.get("stop") not in (None, "NO_EVENTS_IN_WINDOW") or all_events_failed(result)
                  or result.get("mark_error") or any(r.get("publish_error") for r in result["events"])) else 0
 

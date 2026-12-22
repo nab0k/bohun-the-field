@@ -114,7 +114,7 @@ Sections (each 1-4 sentences; leave a section empty only if no fact supports it)
 - context: the programme and earlier steps (the chronology facts, with dates and money status).
 - policy_direction: the policy or doctrine behind it (doctrine facts).
 - bigger_picture: one helicopter-view sentence on where the whole topic is moving, built from several
-  chronology facts, ending with a short signal.
+  chronology facts, stating the strategic takeaway plainly without writing labels such as "Signal:".
 - supply_chain: what limits output down the chain and dated restrictions.
 - why_it_matters: who in industry should care and what they can do.
 Coverage rules: if the packet has any S or R fact, supply_chain must use them; if it has any D fact, policy_direction
@@ -146,7 +146,7 @@ ids of the facts it relies on; no number, date or name that is not in the cited 
 - lead: two short sentences for the feed card (at most 230 characters together).
 - what_happened: 1-2 sentences on the event itself (news N and primary source P facts).
 - bigger_picture: one helicopter-view sentence on where the whole topic is moving, built from several dated T facts,
-  ending with a short signal.
+  stating the strategic takeaway plainly without writing labels such as "Signal:".
 - why_it_matters: one sentence on who in industry should care and what they can do.
 Also list the companies named in your text with their role."""
 
@@ -230,11 +230,18 @@ saved). Do not use outside knowledge.
 Also answer defence_relevant: true only if the brief is about the defence industry, military procurement, armed
 forces capabilities, defence or security policy, or dual-use industry (space, aerospace, critical materials,
 electronics, shipbuilding) in a way that matters to people who sell to, buy for or invest in defence. General
-business, consumer, fintech, healthcare, biology, travel or local news without such a link is false; give why."""
+business, consumer, fintech, healthcare, biology, travel, local news, charity or blood-donor drives, sports, parades,
+human-interest community events involving military personnel, or purely retrospective historical recaps without a
+recent real-world step are false; give why.
+Also answer context_relevant: true only if the database background lines (context chronology and supply chain, when
+present) are written in English and genuinely belong to the same programme, system, or event as the news in sources
+(not an unrelated country's programme, a different conflict, or a catch-all topic). If database is empty, answer true.
+Otherwise answer false and give context_why in a few words."""
 
 REVIEW_SCHEMA = {
     "type": "object", "required": ["verdicts", "defence_relevant"],
     "properties": {"defence_relevant": {"type": "boolean"}, "relevance_why": {"type": "string"},
+                   "context_relevant": {"type": "boolean"}, "context_why": {"type": "string"},
                    "verdicts": {"type": "array", "items": {"type": "object", "required": ["n", "ok"], "properties": {
         "n": {"type": "integer"}, "ok": {"type": "boolean"}, "why": {"type": "string"},
         "fix": {"type": "string"}}}}}}
