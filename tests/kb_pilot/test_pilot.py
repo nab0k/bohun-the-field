@@ -296,8 +296,9 @@ class DossierTest(unittest.TestCase):
         def save(ev, rec, facts, cards):
             return store.save(ev["group"]["programme"], [ev["group"]["programme"]], ev["topic"], None, facts, cards,
                               "run", "v")
+        items = [dict(ITEMS[0], text="Poland will host a centre for PAC-3 MSE."), ITEMS[1]]
         with tempfile.TemporaryDirectory() as d:
-            return pilot.run(FakeCursor(), model, ITEMS, {}, DOCTRINE, Path(d), fetcher=fake_pages, store=store,
+            return pilot.run(FakeCursor(), model, items, {}, DOCTRINE, Path(d), fetcher=fake_pages, store=store,
                              save=save)
 
     def test_second_run_reuses_the_dossier(self):
@@ -998,6 +999,31 @@ class EnoughKnowledgeTest(unittest.TestCase):
         names = ["Fisher", "technology programme", "mine countermeasure", "", None, "fish"]
         self.assertEqual(pilot.names_in_text(names, items), ["Fisher", "mine countermeasure"])
 
+    def test_unmentioned_programme_cannot_attach_or_seed_a_dossier(self):
+        class Store(MemoryStore):
+            def find(self, name):
+                raise AssertionError(f"unverified programme reached lookup: {name}")
+
+            def find_node(self, names):
+                if names != ["Triton"]:
+                    raise AssertionError(f"unverified node candidates: {names}")
+
+        group = {"programme": "CFL-120 KARPAT", "terms": ["Triton", "KARPAT"],
+                 "organisations": ["Danube Defence Systems"]}
+        item = dict(ITEMS[0], title="Ukraine codifies Triton", text="Triton was approved following codification.")
+        event = pilot.prepare(None, group, [item], [], Store())
+        self.assertIsNone(event["group"]["programme"])
+        self.assertEqual(event["group"]["organisations"], [])
+        self.assertEqual(event["terms"], ["Triton"])
+        self.assertEqual(event["dossier"], [])
+        self.assertFalse(event["enough"])
+        self.assertTrue(pilot.free_research.query_for(event).startswith(item["title"]))
+
+    def test_programme_name_can_be_in_title_or_body_with_unicode_punctuation(self):
+        names = ["CFL-120 KARPAT", "Тритон", "TRIT", "——", "KARPAT Тритон"]
+        items = [{"title": "CFL‑120 KARPAT", "text": "«Тритон» згадано окремо."}]
+        self.assertEqual(pilot.names_in_text(names, items), ["CFL-120 KARPAT", "Тритон"])
+
     def test_known_node_skips_search_and_structure(self):
         dossier = [{"kind": "chronology", "row": {"date": "2020-0%d-01" % m, "precision": "month", "what": "step %d" % m,
                                                   "commitment": "contract"}, "source_url": "https://s.example/%d" % m,
@@ -1030,7 +1056,8 @@ class ValidGroupsTest(unittest.TestCase):
 
     def test_prepare_tolerates_odd_field_types(self):
         group = {"items": [1], "programme": 5, "organisations": "Saab", "terms": [None, "radar"], "countries": None}
-        ev = pilot.prepare(None, group, [dict(ITEMS[0], topic=None)], DOCTRINE["records"] if isinstance(DOCTRINE, dict)
+        item = dict(ITEMS[0], topic=None, title="Saab announces a radar contract")
+        ev = pilot.prepare(None, group, [item], DOCTRINE["records"] if isinstance(DOCTRINE, dict)
                            else DOCTRINE, MemoryStore())
         self.assertEqual(ev["terms"], ["Saab", "radar"])
         self.assertIsNone(group["programme"])
