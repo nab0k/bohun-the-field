@@ -194,6 +194,9 @@ class FreeModel:
             try:
                 answer, usage = p.call(req, self.transport)
                 answer = check_answer(answer, req["schema"])
+                accept_answer = req.get("accept_answer")
+                if accept_answer is not None and not accept_answer(answer):
+                    raise RuntimeError("invalid_response")
             except urllib.error.HTTPError as exc:
                 self._note("%s_http_%d" % (p.name, exc.code))
                 with self.lock:

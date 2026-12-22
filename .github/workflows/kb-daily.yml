@@ -34,9 +34,13 @@ jobs:
     if: github.repository == 'nab0k/bohun-the-field' && (github.event_name == 'schedule' || github.actor == 'nab0k') && (github.event_name != 'schedule' || vars.SCHEDULE_RELAY_ENABLED != 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       KB_PAID_GEMINI: '0'
+      KB_DAILY_AUTOMATIC: ${{ (github.event_name != 'workflow_dispatch' || (inputs.verify_fulltext_cohort != true && inputs.resume_stored_cohort != true)) && 'true' || 'false' }}
       SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_WORKERS_AI_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_AI_TOKEN }}
@@ -52,8 +56,10 @@ jobs:
         with:
           python-version: '3.13'
       - name: Offline pilot tests
+        id: offline_tests
         run: python -B -m unittest discover -s tests/kb_pilot -t .
       - name: Temporary pinned PostgreSQL driver
+        id: setup
         run: |
           python -m venv "$RUNNER_TEMP/bohun-kb"
           "$RUNNER_TEMP/bohun-kb/bin/python" -m pip install --only-binary=:all: --disable-pip-version-check 'psycopg[binary]==3.3.6'
@@ -76,7 +82,6 @@ jobs:
           PYTHON
       - name: Contract check (stops the chain before any write)
         id: contract
-        shell: bash
         env:
           KB_MODE: contract
         run: '"$RUNNER_TEMP/bohun-kb/bin/python" -B -m collectors.kb_pilot | tee "$RUNNER_TEMP/kb-daily/contract.log"'
@@ -94,9 +99,8 @@ jobs:
           A11_EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: '"$RUNNER_TEMP/bohun-kb/bin/python" -B -m collectors.kb_pilot.cohort_daily --apply --resume-stored'
       - name: First admission pass for already held syntheses
-        if: github.event_name != 'workflow_dispatch' || (inputs.verify_fulltext_cohort != true && inputs.resume_stored_cohort != true)
-        continue-on-error: true
-        shell: bash
+        id: admit_first
+        if: env.KB_DAILY_AUTOMATIC == 'true'
         env:
           KB_MODE: admit
         run: |
@@ -106,7 +110,8 @@ jobs:
       - name: Publisher full text for new short items (A5TC-02; before embeddings, never stops the chain)
         # D-20261118-A5TC-02-ENABLE: Inoreader items without usable text, not yet embedded or processed; at most
         # 60 pages and 15 minutes; only texts assessed full go to raw_data.publisher_capture (Inoreader's text stays).
-        if: github.event_name != 'workflow_dispatch' || (inputs.verify_fulltext_cohort != true && inputs.resume_stored_cohort != true)
+        id: fulltext
+        if: "!cancelled() && steps.contract.outcome == 'success' && env.KB_DAILY_AUTOMATIC == 'true'"
         continue-on-error: true
         env:
           KB_MODE: fulltext
@@ -115,7 +120,8 @@ jobs:
           "$RUNNER_TEMP/bohun-kb/bin/python" -m pip install --disable-pip-version-check 'trafilatura==2.3.1'
           "$RUNNER_TEMP/bohun-kb/bin/python" -B -m collectors.kb_pilot --day-from "$DAY_FROM" --day-to "$DAY_TO" --limit 60 | tee "$RUNNER_TEMP/kb-daily/fulltext.log"
       - name: Embeddings of new items (Cloudflare; without them search falls back to words)
-        if: github.event_name != 'workflow_dispatch' || (inputs.verify_fulltext_cohort != true && inputs.resume_stored_cohort != true)
+        id: embed
+        if: "!cancelled() && steps.contract.outcome == 'success' && env.KB_DAILY_AUTOMATIC == 'true'"
         continue-on-error: true
         env:
           KB_MODE: embed
@@ -124,8 +130,7 @@ jobs:
         run: '"$RUNNER_TEMP/bohun-kb/bin/python" -B -m collectors.kb_pilot | tee "$RUNNER_TEMP/kb-daily/embed.log"'
       - name: Pilot on new items, CANDIDATEs held for admission
         id: pilot
-        if: github.event_name != 'workflow_dispatch' || (inputs.verify_fulltext_cohort != true && inputs.resume_stored_cohort != true)
-        shell: bash
+        if: "!cancelled() && steps.contract.outcome == 'success' && env.KB_DAILY_AUTOMATIC == 'true'"
         env:
           KB_MODE: pilot-publish
           KB_RESEARCH: free          # Exa/Tavily + free model; paid Gemini search stopped 23.11 (HTTP 402)
@@ -144,7 +149,6 @@ jobs:
       - name: Encrypt the input audit
         id: input_audit
         if: "!cancelled() && steps.pilot.outputs.audit_requested == 'true' && (steps.pilot.outcome == 'success' || steps.pilot.outcome == 'failure')"
-        shell: bash
         env:
           AUDIT_CERT_PEM: ${{ vars.KB_INPUT_AUDIT_CERT_PEM }}
           AUDIT_CERT_SHA256: ${{ vars.KB_INPUT_AUDIT_CERT_SHA256 }}
@@ -177,16 +181,16 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: Automatic admission (checks, second model, self-correction)
-        if: "!cancelled() && steps.contract.outcome == 'success' && (github.event_name != 'workflow_dispatch' || (inputs.verify_fulltext_cohort != true && inputs.resume_stored_cohort != true))"
-        continue-on-error: true
-        shell: bash
+        id: admit
+        if: "!cancelled() && steps.contract.outcome == 'success' && env.KB_DAILY_AUTOMATIC == 'true'"
         env:
           KB_MODE: admit
         run: |
           receipt="$RUNNER_TEMP/kb-admit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
           "$RUNNER_TEMP/bohun-kb/bin/python" -B -m collectors.kb_pilot --after-pass "$receipt" | tee "$RUNNER_TEMP/kb-daily/admit.log"
       - name: Relation extraction on the free quota left
-        if: "!cancelled() && (github.event_name != 'workflow_dispatch' || (inputs.verify_fulltext_cohort != true && inputs.resume_stored_cohort != true))"
+        id: extract
+        if: "!cancelled() && steps.contract.outcome == 'success' && env.KB_DAILY_AUTOMATIC == 'true'"
         continue-on-error: true
         env:
           KB_MODE: extract
@@ -196,7 +200,9 @@ jobs:
         # carded. New companies from the newest mentions, cards for the companies they name, EDF details, then the
         # cards and the news companies are published on the site, and the site job refreshes the feed after them.
         id: prepublish
-        if: "!cancelled() && github.ref == 'refs/heads/main' && vars.COMPANIES_AUTOFILL_ENABLED == 'true'"
+        if: >-
+          !cancelled() && steps.contract.outcome == 'success' && env.KB_DAILY_AUTOMATIC == 'true'
+          && github.ref == 'refs/heads/main' && vars.COMPANIES_AUTOFILL_ENABLED == 'true'
         continue-on-error: true
         timeout-minutes: 30
         env:
@@ -208,14 +214,17 @@ jobs:
           "$RUNNER_TEMP/bohun-kb/bin/python" -B scripts/companies-prepublish.py --write --out "$RUNNER_TEMP/cards.b64"
           if [ -n "$GH_TOKEN" ] && [ -s "$RUNNER_TEMP/cards.b64" ]; then
             gh workflow run company-cards-from-db.yml -R nab0k/bohundefense --ref main \
-              -f cards_gz_b64="$(cat "$RUNNER_TEMP/cards.b64")" -f publish=true -f then_feed=true \
-              && echo "sent=true" >> "$GITHUB_OUTPUT"
+              -f cards_gz_b64="$(cat "$RUNNER_TEMP/cards.b64")" -f publish=true -f then_feed=true
+            echo "sent=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Refresh the site feed now
         # GitHub thins scheduled runs of the site's feed job, so new materials could wait for hours.
         # A narrow token (Actions on nab0k/bohundefense only). Without it the step skips and the schedule still works.
         # When the companies step sent cards, the site cards job refreshes the feed after publishing them.
-        if: "!cancelled() && github.ref == 'refs/heads/main' && steps.prepublish.outputs.sent != 'true'"
+        id: feed
+        if: >-
+          !cancelled() && steps.contract.outcome == 'success' && env.KB_DAILY_AUTOMATIC == 'true'
+          && github.ref == 'refs/heads/main' && steps.prepublish.outputs.sent != 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.SITE_FEED_DISPATCH_TOKEN }}
@@ -231,16 +240,32 @@ jobs:
       - name: Summary
         if: always()
         env:
+          OUTCOME_offline_tests: ${{ steps.offline_tests.outcome }}
+          OUTCOME_setup: ${{ steps.setup.outcome }}
+          OUTCOME_contract: ${{ steps.contract.outcome }}
+          OUTCOME_admit_first: ${{ steps.admit_first.outcome }}
+          OUTCOME_fulltext: ${{ steps.fulltext.outcome }}
+          OUTCOME_embed: ${{ steps.embed.outcome }}
+          OUTCOME_pilot: ${{ steps.pilot.outcome }}
+          OUTCOME_admit: ${{ steps.admit.outcome }}
+          OUTCOME_extract: ${{ steps.extract.outcome }}
+          OUTCOME_prepublish: ${{ steps.prepublish.outcome }}
+          OUTCOME_feed: ${{ steps.feed.outcome }}
           INPUT_AUDIT_UPLOAD_OUTCOME: ${{ steps.input_audit_upload.outcome }}
         run: |
           {
-            echo "### BOHUN daily syntheses $DAY_FROM..$DAY_TO"
-            for f in contract fulltext embed pilot extract; do
-              echo "- **$f**: \`$(grep -ho 'KB_[A-Z_]* .*' "$RUNNER_TEMP/kb-daily/$f.log" 2>/dev/null | tail -1 | cut -c1-600)\`"
-            done
-            for f in admit_first admit; do
-              result=$(grep '^KB_ADMIT_RESULT ' "$RUNNER_TEMP/kb-daily/$f.log" 2>/dev/null | tail -1)
-              echo "- **$f**: \`${result:-no result}\`"
+            echo "### BOHUN daily syntheses ${DAY_FROM:-?}..${DAY_TO:-?}"
+            for f in offline_tests setup contract admit_first fulltext embed pilot admit extract prepublish feed; do
+              outcome="OUTCOME_$f"
+              result=$(grep '^KB_[A-Z_]* .*' "$RUNNER_TEMP/kb-daily/$f.log" 2>/dev/null | tail -1 || true)
+              if [[ "$f" != admit_first && "$f" != admit ]]; then
+                result="${result:0:600}"
+              fi
+              printf -- '- **%s**: %s' "$f" "${!outcome:-unknown}"
+              if [[ -n "$result" ]]; then
+                printf ' `%s`' "$result"
+              fi
+              printf '\n'
             done
             if [[ -f "$RUNNER_TEMP/kb-daily/pilot.log" ]]; then
               grep -E '^KB_INPUT_AUDIT ' "$RUNNER_TEMP/kb-daily/pilot.log" || true

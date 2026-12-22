@@ -924,7 +924,8 @@ class AdmitTest(unittest.TestCase):
     def test_fix_with_a_new_number_is_dropped_and_rules_hold(self):
         from collectors.kb_pilot import admit
         items = admit.review_items(self.V)
-        first = {"verdicts": [{"n": 0, "ok": False, "fix": "Leonardo pays $70 million for Shield AI autonomy"},
+        first = {"defence_relevant": True, "verdicts": [
+                              {"n": 0, "ok": False, "fix": "Leonardo pays $70 million for Shield AI autonomy"},
                               {"n": 1, "ok": True}, {"n": 2, "ok": False}, {"n": 3, "ok": True}, {"n": 4, "ok": False}]}
         texts, _, st = admit.review(self.Cheap([("ok", first, {"model": "groq"})]), self.SRC, self.V, items)
         self.assertEqual(st["dropped"], 3)

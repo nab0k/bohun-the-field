@@ -7,10 +7,13 @@ from io import StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
 from collectors.kb_pilot import admit
+from collectors.kb_pilot.free import FreeModel
+from collectors.kb_pilot.gemini import Gemini, Ledger
 
 
 def article():
@@ -122,6 +125,59 @@ class C304AdmissionGuard(unittest.TestCase):
         self.assertIsNotNone(reviewed)
         accepted, _, _ = reviewed
         self.assertNotIn(0, accepted)
+
+    def test_malformed_first_review_leaves_draft_eligible(self):
+        original = article()
+        items = admit.review_items(original)
+        answers = (
+            {"defence_relevant": True, "verdicts": 8},
+            {"defence_relevant": True, "verdicts": [{"n": [], "ok": True}]},
+            {"defence_relevant": True, "verdicts": [{"n": False, "ok": True}]},
+            {"defence_relevant": True, "verdicts": [{"n": 0, "ok": False, "fix": 8}]},
+            {"defence_relevant": True, "verdicts": [{"n": 0, "ok": False}, {"n": 0, "ok": True}]},
+            {"defence_relevant": "yes", "verdicts": [{"n": 0, "ok": True}]},
+        )
+        for answer in answers:
+            with self.subTest(answer=answer):
+                cheap = MagicMock()
+                cheap.free_many.return_value = [("ok", answer, {"model": "groq"})]
+                self.assertIsNone(admit.review(cheap, "Confirmed by the source.", original, items))
+                self.assertEqual(cheap.free_many.call_args.kwargs["exclude"], [admit.WEAK_JUDGES])
+
+    def test_malformed_second_review_does_not_accept_a_fix(self):
+        original = article()
+        items = admit.review_items(original)
+        first = {
+            "defence_relevant": True,
+            "verdicts": [{"n": 0, "ok": False, "fix": "The original source confirmed the delivery."},
+                         {"n": 1, "ok": True}],
+        }
+        cheap = MagicMock()
+        cheap.free_many.side_effect = [
+            [("ok", first, {"model": "groq"})],
+            [("ok", {"verdicts": [{"n": {}, "ok": True}]}, {"model": "groq"})],
+        ]
+        accepted, _, stats = admit.review(cheap, "The original source confirmed the delivery.", original, items)
+        self.assertEqual(set(accepted), {1})
+        self.assertEqual(stats["fixed"], 0)
+
+    def test_bad_first_provider_falls_back_to_another_eligible_free_reviewer(self):
+        original = article()
+        items = admit.review_items(original)
+        weak = SimpleNamespace(name="cloudflare", call=MagicMock())
+        malformed = SimpleNamespace(name="groq", call=MagicMock(
+            return_value=({"defence_relevant": True, "verdicts": [{"n": [], "ok": True}]}, {})
+        ))
+        valid = SimpleNamespace(name="gemini_free", call=MagicMock(
+            return_value=({"defence_relevant": True, "verdicts": [{"n": n, "ok": True} for n, _, _ in items]}, {})
+        ))
+        cheap = FreeModel(Gemini(None, Ledger(), request_only=True), providers=[weak, malformed, valid], paid=False)
+        accepted, provider, _ = admit.review(cheap, "Confirmed by the source.", original, items)
+        self.assertEqual((provider, len(accepted)), ("gemini_free", len(items)))
+        self.assertEqual(cheap.stats["fallback"], {"groq_invalid_response": 1})
+        weak.call.assert_not_called()
+        malformed.call.assert_called_once()
+        valid.call.assert_called_once()
 
     def test_weak_second_reviewer_cannot_approve_replacement(self):
         original = article()
@@ -241,6 +297,25 @@ class TwoPassAdmission(unittest.TestCase):
             self.assertEqual(admit.main(["--first-pass", str(path), "--run-ref", "run-1"]), 1)
             self.assertEqual(admit.read_first_pass(path, "run-1"), ([], 0))
             connect.assert_not_called()
+
+    def test_all_unusable_reviews_fail_but_preserve_first_pass_receipt(self):
+        cheap = MagicMock(enabled=True, stats={})
+        row = {"synthesis_id": 1, "event_id": 1, "hold_seconds": 10, "v": article()}
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()) as output, \
+                patch("collectors.synthesis.live.connect"), patch("collectors.kb_pilot.free.FreeModel", return_value=cheap), \
+                patch.object(admit, "held", return_value=[row]) as selected, \
+                patch.object(admit, "sources_text", return_value="Source text"), \
+                patch.object(admit, "review", return_value=None), patch.object(admit, "write") as write:
+            path = Path(tmp) / "first.json"
+            args = ["--run-ref", "run-1"]
+            self.assertEqual(admit.main(args + ["--first-pass", str(path)]), 1)
+            self.assertEqual(admit.read_first_pass(path, "run-1"), ([1], 0))
+            selected.return_value = []
+            self.assertEqual(admit.main(args + ["--after-pass", str(path)]), 0)
+            write.assert_not_called()
+        first, late = [json.loads(line.split(" ", 1)[1]) for line in output.getvalue().splitlines()]
+        self.assertEqual(first["stop"], "NO_USABLE_REVIEW")
+        self.assertNotIn("stop", late)
 
 
 if __name__ == "__main__":

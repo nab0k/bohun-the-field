@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 from ..synthesis.contracts import canonical, sha
-from .extract import WEAK_JUDGES, verifier_excludes
+from .extract import WEAK_JUDGES
 from .pilot import numbers_in
 from .publish import clean_sources, headline_of
 from .prompts import REVIEW_SCHEMA, REVIEW_SYSTEM
@@ -62,8 +62,25 @@ def review_packet(sources_text, version, items):
             "sentences": [{"n": n, "section": sec, "text": t} for n, sec, t in items]}
 
 
-def verdicts_of(answer):
-    return {v.get("n"): v for v in (answer or {}).get("verdicts") or [] if isinstance(v, dict)}
+def verdicts_of(answer, items, require_relevance):
+    if not isinstance(answer, dict) or (require_relevance and type(answer.get("defence_relevant")) is not bool):
+        return None
+    verdicts = answer.get("verdicts")
+    if not isinstance(verdicts, list) or not verdicts:
+        return None
+    expected = {n for n, _, _ in items}
+    by_number = {}
+    for verdict in verdicts:
+        if not isinstance(verdict, dict):
+            return None
+        n = verdict.get("n")
+        if type(n) is not int or n not in expected or n in by_number or type(verdict.get("ok")) is not bool:
+            return None
+        fix = verdict.get("fix")
+        if fix is not None and not isinstance(fix, str):
+            return None
+        by_number[n] = verdict
+    return by_number
 
 
 def corrected(items, verdicts, source_numbers):
@@ -115,37 +132,46 @@ def decide(version, items, texts, already_in_feed, published_so_far, max_publish
     return ("PUBLISH" if not reasons else "HOLD"), reasons
 
 
+def ask_reviewer(cheap, packet, items, max_output, require_relevance=False):
+    request = cheap.request(REVIEW_SYSTEM, packet, REVIEW_SCHEMA, max_output=max_output, step="review")
+    request["accept_answer"] = lambda answer: verdicts_of(answer, items, require_relevance) is not None
+    result = cheap.free_many([request], exclude=[WEAK_JUDGES])[0]
+    if result[0] != "ok":
+        return None
+    _, answer, info = result
+    provider = info.get("model")
+    if not provider or provider in WEAK_JUDGES:
+        return None  # a weak judge never publishes (run 41132169743)
+    verdicts = verdicts_of(answer, items, require_relevance)
+    if verdicts is None:
+        return None
+    return verdicts, provider, answer.get("defence_relevant")
+
+
 def review(cheap, sources_text, version, items):
     """Two review rounds with fixes; returns (texts n → sentence, provider, stats) or None if nobody answered."""
     # The model sees at most SOURCE_CHARS of source evidence. Numbers hidden
     # beyond this boundary must not make an otherwise unsupported claim pass.
     packet = review_packet(sources_text, version, items)
     source_numbers = set(numbers_in(packet["sources"] + "\n" + packet["database"]))
-    exclude = verifier_excludes(cheap, None)
-    first = cheap.free_many([cheap.request(REVIEW_SYSTEM, review_packet(sources_text, version, items), REVIEW_SCHEMA,
-                                           max_output=4000, step="review")], exclude=[exclude])[0]
-    if first[0] != "ok" or not first[2].get("model") or first[2].get("model") in WEAK_JUDGES:
-        return None  # a weak judge never publishes (run 41132169743: gemma admitted a thin brief); retried later
-    relevant = (first[1] or {}).get("defence_relevant") is True
-    keep, fixes, dropped = corrected(items, verdicts_of(first[1]), source_numbers)
+    first = ask_reviewer(cheap, packet, items, max_output=4000, require_relevance=True)
+    if first is None:
+        return None  # a malformed response leaves the draft eligible for another run
+    verdicts, provider, relevant = first
+    keep, fixes, dropped = corrected(items, verdicts, source_numbers)
     fixed = 0
     if fixes:
         again = [(n, sec, fixes[n]) for n, sec, _ in items if n in fixes]
-        second = cheap.free_many([cheap.request(REVIEW_SYSTEM, review_packet(sources_text, version, again),
-                                                REVIEW_SCHEMA, max_output=3000, step="review")], exclude=[exclude])[0]
-        if (second[0] == "ok" and second[2].get("model")
-                and second[2].get("model") not in WEAK_JUDGES):
-            ok2 = verdicts_of(second[1])
-            for n, _, text in again:
-                if (ok2.get(n) or {}).get("ok") is True:
-                    keep[n] = text
-                    fixed += 1
-                else:
-                    dropped.append(n)
-        else:
-            dropped += list(fixes)
-    return keep, first[2].get("model"), {"sentences": len(items), "fixed": fixed, "dropped": len(set(dropped)),
-                                         "relevant": relevant}
+        second = ask_reviewer(cheap, review_packet(sources_text, version, again), again, max_output=3000)
+        checked = second[0] if second else {}
+        for n, _, text in again:
+            if checked.get(n, {}).get("ok") is True:
+                keep[n] = text
+                fixed += 1
+            else:
+                dropped.append(n)
+    return keep, provider, {"sentences": len(items), "fixed": fixed, "dropped": len(set(dropped)),
+                            "relevant": relevant}
 
 
 def held(cur, limit, skip_ids=()):
@@ -326,8 +352,10 @@ def main(argv=None):
         write_first_pass(args.first_pass, args.run_ref, attempted_ids, stats["published"])
     stats["prior_published"] = prior_published
     stats["free"] = cheap.stats
+    if not (stats["published"] or stats["kept_held"]) and stats["no_reviewer"] > stats["missing_source_text"]:
+        stats["stop"] = "NO_USABLE_REVIEW"
     print("KB_ADMIT_RESULT " + canonical(stats))
-    return 0
+    return int("stop" in stats)
 
 
 if __name__ == "__main__":
