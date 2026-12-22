@@ -21,7 +21,11 @@ EXA_URL = "https://api.exa.ai/search"
 TAVILY_URL = "https://api.tavily.com/search"
 RESULTS = 5
 SNIPPET = 3000            # 08.12: with 1200 characters a page gave the model ~2 dated steps on average
-DEFAULT_CAP = 20          # searches per run; two runs a day stay inside the free quotas (D2RC-01)
+DEFAULT_CAP = 20          # topics per run, with fallback between providers (D2RC-01)
+TERMINAL_HTTP = {
+    "exa": {401, 402},
+    "tavily": {401, 402, 432},
+}
 
 FREE_RESEARCH_SYSTEM = """You are the research desk of a defence-industry analysis service (BD, procurement, supply
 chain readers). For one news event you build the background an analyst needs: the event is placed in its programme,
@@ -81,12 +85,14 @@ def key_line(text):
 
 
 class FreeSearch:
-    """search(query) -> [{"uri", "title", "text"}]; at most `cap` calls per run, never raises."""
+    """Search up to `cap` topics per run, trying the available providers in order."""
 
     def __init__(self, providers, cap=DEFAULT_CAP):
         self.providers, self.cap = providers, cap
         self.used, self.lock = 0, threading.Lock()
-        self.stats = {"queries": 0, "skipped_cap": 0, "by_provider": {}, "errors": {}}
+        self.disabled = {}
+        self.stats = {"queries": 0, "skipped_cap": 0, "skipped_unavailable": 0,
+                      "attempts": {}, "by_provider": {}, "errors": {}, "disabled": self.disabled}
 
     @classmethod
     def from_env(cls, env=os.environ, transport=http_post):
@@ -102,17 +108,26 @@ class FreeSearch:
 
     def __call__(self, query, before=None):
         with self.lock:
-            if self.used >= self.cap or not self.providers:
+            if not any(name not in self.disabled for name, _ in self.providers):
+                self.stats["skipped_unavailable"] += 1
+                return []
+            if self.used >= self.cap:
                 self.stats["skipped_cap"] += 1
                 return []
             self.used += 1
             self.stats["queries"] += 1
         for name, call in self.providers:
+            with self.lock:
+                if name in self.disabled:
+                    continue
+                self._note("attempts", name)
             try:
                 rows = call(query, before=before)
             except urllib.error.HTTPError as exc:
                 with self.lock:
                     self._note("errors", "%s_http_%d" % (name, exc.code))
+                    if exc.code in TERMINAL_HTTP.get(name, ()):
+                        self.disabled[name] = exc.code
                 continue
             except Exception as exc:
                 with self.lock:

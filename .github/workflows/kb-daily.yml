@@ -134,7 +134,7 @@ jobs:
         env:
           KB_MODE: pilot-publish
           KB_RESEARCH: free          # Exa/Tavily + free model; paid Gemini search stopped 23.11 (HTTP 402)
-          KB_FREE_SEARCH_CAP: '20'   # searches per run, inside the free quotas
+          KB_FREE_SEARCH_CAP: '20'   # topics per run, with provider fallback
           EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
           TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
         run: |
@@ -258,7 +258,7 @@ jobs:
             for f in offline_tests setup contract admit_first fulltext embed pilot admit extract prepublish feed; do
               outcome="OUTCOME_$f"
               result=$(grep '^KB_[A-Z_]* .*' "$RUNNER_TEMP/kb-daily/$f.log" 2>/dev/null | tail -1 || true)
-              if [[ "$f" != admit_first && "$f" != admit ]]; then
+              if [[ "$f" != pilot && "$f" != admit_first && "$f" != admit ]]; then
                 result="${result:0:600}"
               fi
               printf -- '- **%s**: %s' "$f" "${!outcome:-unknown}"
