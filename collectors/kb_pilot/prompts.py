@@ -227,6 +227,15 @@ who did what to whom - is stated in the sources. Interpretation is allowed in th
 why_it_matters only when it follows plainly from the stated facts and adds no new fact. Otherwise ok = false, why in a
 few words, and fix: the same sentence rewritten so that it says only what the sources state (empty if it cannot be
 saved). Do not use outside knowledge.
+
+Identify the event from sources (the original news), not from the candidate's headline or database. For EVERY
+numbered context or supply_chain line return an explicit event_relevant boolean. True means the line is directly
+about the event or provides specific history or a dependency that explains that event. A shared company, country,
+industry or similar programme name does not establish a connection. A different product, transaction or company's
+own milestones are not relevant without a concrete connection to this event. Mark an uncertain connection false.
+These lines were checked against their references earlier, but appearing in database cannot establish their
+relevance. Do not rewrite these lines. Do not use irrelevant lines to approve any sentence in another section.
+
 Also answer defence_relevant: true only if the brief is about the defence industry, military procurement, armed
 forces capabilities, defence or security policy, or dual-use industry (space, aerospace, critical materials,
 electronics, shipbuilding) in a way that matters to people who sell to, buy for or invest in defence. General
@@ -237,4 +246,4 @@ REVIEW_SCHEMA = {
     "properties": {"defence_relevant": {"type": "boolean"}, "relevance_why": {"type": "string"},
                    "verdicts": {"type": "array", "items": {"type": "object", "required": ["n", "ok"], "properties": {
         "n": {"type": "integer"}, "ok": {"type": "boolean"}, "why": {"type": "string"},
-        "fix": {"type": "string"}}}}}}
+        "event_relevant": {"type": "boolean"}, "fix": {"type": "string"}}}}}}

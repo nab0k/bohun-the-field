@@ -909,10 +909,11 @@ class AdmitTest(unittest.TestCase):
         from collectors.kb_pilot import admit
         items = admit.review_items(self.V)
         self.assertEqual([sec for _, sec, _ in items],
-                         ["headline", "what_happened", "what_happened", "bigger_picture", "why_it_matters"])
+                         ["headline", "what_happened", "what_happened", "bigger_picture", "why_it_matters", "context"])
         first = {"defence_relevant": True, "verdicts": [{"n": 0, "ok": True}, {"n": 1, "ok": True},
                               {"n": 2, "ok": False, "why": "no amount", "fix": "The value was not disclosed in the source."},
-                              {"n": 3, "ok": True}, {"n": 4, "ok": True}]}
+                              {"n": 3, "ok": True}, {"n": 4, "ok": True},
+                              {"n": 5, "ok": True, "event_relevant": True}]}
         second = {"verdicts": [{"n": 2, "ok": True}]}
         cheap = self.Cheap([("ok", first, {"model": "groq"}), ("ok", second, {"model": "groq"})])
         texts, provider, st = admit.review(cheap, self.SRC, self.V, items)
@@ -926,7 +927,8 @@ class AdmitTest(unittest.TestCase):
         items = admit.review_items(self.V)
         first = {"defence_relevant": True, "verdicts": [
                               {"n": 0, "ok": False, "fix": "Leonardo pays $70 million for Shield AI autonomy"},
-                              {"n": 1, "ok": True}, {"n": 2, "ok": False}, {"n": 3, "ok": True}, {"n": 4, "ok": False}]}
+                              {"n": 1, "ok": True}, {"n": 2, "ok": False}, {"n": 3, "ok": True}, {"n": 4, "ok": False},
+                              {"n": 5, "ok": True, "event_relevant": True}]}
         texts, _, st = admit.review(self.Cheap([("ok", first, {"model": "groq"})]), self.SRC, self.V, items)
         self.assertEqual(st["dropped"], 3)
         new = admit.rebuild(self.V, items, texts)
@@ -948,7 +950,7 @@ class AdmitTest(unittest.TestCase):
         from collectors.kb_pilot import admit
         items = admit.review_items(AdmitTest.V)
         first = {"defence_relevant": False, "relevance_why": "fintech",
-                 "verdicts": [{"n": n, "ok": True} for n, _, _ in items]}
+                 "verdicts": [{"n": n, "ok": True, "event_relevant": True} for n, _, _ in items]}
         texts, _, st = admit.review(AdmitTest.Cheap([("ok", first, {"model": "groq"})]), AdmitTest.SRC, AdmitTest.V,
                                     items)
         self.assertFalse(st["relevant"])
