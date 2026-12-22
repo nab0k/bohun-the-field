@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import tempfile
 import unittest
@@ -111,9 +112,28 @@ class Tests(unittest.TestCase):
         self.assertIn('default: false',workflow)
         self.assertIn("cron: '20 6 * * *'",workflow);self.assertIn("cron: '20 15 * * *'",workflow)
         self.assertLess(workflow.index('One manual fulltext cohort'),workflow.index('Embeddings of new items'))
-        self.assertEqual(workflow.count("inputs.verify_fulltext_cohort != true"),6)
+        self.assertEqual(workflow.count("inputs.verify_fulltext_cohort != true"),1)
         self.assertIn('path: ${{ runner.temp }}/kb-daily',workflow)
         self.assertNotIn('a11-private-',workflow)
+
+    def test_workflow_gates_automatic_writes_and_reports_real_outcomes(self):
+        workflow = Path(".github/workflows/kb-daily.yml").read_text()
+        steps = {}
+        for step in workflow.split("\n      - name: ")[1:]:
+            match = re.search(r"^        id: (\w+)$", step, re.MULTILINE)
+            if match:
+                steps[match.group(1)] = step
+        self.assertIn("defaults:\n      run:\n        shell: bash", workflow)
+        self.assertIn("if: env.KB_DAILY_AUTOMATIC == 'true'", steps["admit_first"])
+        for name in ("fulltext", "embed", "pilot", "admit", "extract", "prepublish", "feed"):
+            with self.subTest(step=name):
+                self.assertIn("!cancelled() && steps.contract.outcome == 'success' && env.KB_DAILY_AUTOMATIC == 'true'",
+                              steps[name])
+                self.assertIn(f"OUTCOME_{name}: ${{{{ steps.{name}.outcome }}}}", workflow)
+        for name in ("admit_first", "admit"):
+            self.assertNotIn("continue-on-error", steps[name])
+        self.assertNotIn("steps.pilot.outcome", steps["admit"])
+        self.assertIn("- name: Summary\n        if: always()", workflow)
 
     def test_orchestration_order_scope_and_no_manual_quality_shortcut(self):
         fixture=fixtures.Tests();fixture.calls=[]

@@ -209,6 +209,6 @@ class DailyEnable20261118(unittest.TestCase):
         self.assertLess(wf.index("Contract check"), start)
         self.assertLess(start, wf.index("Embeddings of new items"))
         for need in ("continue-on-error: true", "KB_MODE: fulltext", "KB_FULLTEXT_WRITE: '1'", "--limit 60",
-                     "trafilatura==2.3.1", "inputs.verify_fulltext_cohort != true", "inputs.resume_stored_cohort != true"):
+                     "trafilatura==2.3.1", "env.KB_DAILY_AUTOMATIC == 'true'"):
             self.assertIn(need, step)
         self.assertEqual(wf.count("cron:"), 2)
