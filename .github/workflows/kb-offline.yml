@@ -20,4 +20,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Run pilot tests
+        env:
+          # Match the default execution environment in kb-daily.yml.
+          KB_PAID_GEMINI: '0'
         run: python -B -m unittest discover -s tests/kb_pilot -t .
