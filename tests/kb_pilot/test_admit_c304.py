@@ -117,7 +117,7 @@ class C304AdmissionGuard(unittest.TestCase):
             def free_many(self, requests, exclude=None):
                 return [("ok", {
                     "defence_relevant": True,
-                    "verdicts": [{"n": n, "ok": True} for n, _, _ in items]
+                    "verdicts": [{"n": n, "ok": True, "event_relevant": True} for n, _, _ in items]
                 }, {"model": "strong-test-model"})]
 
         evidence = "Source confirmed equipment delivery. " + ("x" * admit.SOURCE_CHARS) + " 999 units"
@@ -150,7 +150,8 @@ class C304AdmissionGuard(unittest.TestCase):
         first = {
             "defence_relevant": True,
             "verdicts": [{"n": 0, "ok": False, "fix": "The original source confirmed the delivery."},
-                         {"n": 1, "ok": True}],
+                         {"n": 1, "ok": True},
+                         {"n": len(items) - 1, "ok": True, "event_relevant": True}],
         }
         cheap = MagicMock()
         cheap.free_many.side_effect = [
@@ -158,7 +159,7 @@ class C304AdmissionGuard(unittest.TestCase):
             [("ok", {"verdicts": [{"n": {}, "ok": True}]}, {"model": "groq"})],
         ]
         accepted, _, stats = admit.review(cheap, "The original source confirmed the delivery.", original, items)
-        self.assertEqual(set(accepted), {1})
+        self.assertEqual(set(accepted), {1, len(items) - 1})
         self.assertEqual(stats["fixed"], 0)
 
     def test_bad_first_provider_falls_back_to_another_eligible_free_reviewer(self):
@@ -169,7 +170,7 @@ class C304AdmissionGuard(unittest.TestCase):
             return_value=({"defence_relevant": True, "verdicts": [{"n": [], "ok": True}]}, {})
         ))
         valid = SimpleNamespace(name="gemini_free", call=MagicMock(
-            return_value=({"defence_relevant": True, "verdicts": [{"n": n, "ok": True} for n, _, _ in items]}, {})
+            return_value=({"defence_relevant": True, "verdicts": [{"n": n, "ok": True, "event_relevant": True} for n, _, _ in items]}, {})
         ))
         cheap = FreeModel(Gemini(None, Ledger(), request_only=True), providers=[weak, malformed, valid], paid=False)
         accepted, provider, _ = admit.review(cheap, "Confirmed by the source.", original, items)
@@ -197,16 +198,143 @@ class C304AdmissionGuard(unittest.TestCase):
                 if self.calls == 1:
                     return [("ok", {
                         "defence_relevant": True,
-                        "verdicts": [{"n": n, "ok": False,
-                          "fix": "The depot received equipment confirmed by its operator."}
-                          for n, _, _ in items]
+                        "verdicts": [
+                            {"n": n, "ok": True, "event_relevant": True} if sec == "context" else
+                            {"n": n, "ok": False, "fix": "The depot received equipment confirmed by its operator."}
+                            for n, sec, _ in items
+                        ]
                     }, {"model": "strong-test-model"})]
-                return [("ok", {"verdicts": [{"n": n, "ok": True} for n, _, _ in items]},
+                return [("ok", {"verdicts": [{"n": n, "ok": True, "event_relevant": True} for n, _, _ in items]},
                          {"model": "cloudflare"})]
 
         accepted, _, stats = admit.review(Fake(), "Source confirms equipment received.", original, items)
-        self.assertEqual(accepted, {})
+        self.assertEqual(set(accepted), {len(items) - 1})
         self.assertEqual(stats["fixed"], 0)
+
+
+class EventRelevance(unittest.TestCase):
+    def assert_foreign_background_is_removed(self, headline, news, relevant, foreign, foreign_chain, other_entity):
+        version = {
+            "headline": headline,
+            "what_happened": news,
+            "bigger_picture": f"The event follows a separate agreement involving {other_entity}.",
+            "why_it_matters": "The announcement identifies the organisations involved.",
+            "context": "\n".join((relevant, foreign)),
+            "supply_chain": foreign_chain,
+            "policy_direction": None,
+            "sources": [{"url": "https://event.example/news"}],
+            "context_sources": [
+                {"line": relevant, "url": "https://event.example/background"},
+                {"line": foreign, "url": "https://unrelated.example/background"},
+            ],
+        }
+        items = admit.review_items(version)
+        self.assertEqual([text for _, sec, text in items if sec in admit.BACKGROUND_SECTIONS],
+                         [relevant, foreign, foreign_chain])
+
+        def request(_system, packet, _schema, **_kwargs):
+            return {"packet": packet}
+
+        def review(requests, **_kwargs):
+            first = cheap.free_many.call_count == 1
+            req, = requests
+            packet = req["packet"]
+            self.assertEqual(packet["sources"], news)
+            verdicts = []
+            for item in packet["sentences"]:
+                verdict = {"n": item["n"], "ok": True}
+                if item["section"] in admit.BACKGROUND_SECTIONS:
+                    verdict["event_relevant"] = item["text"] == relevant
+                    if not verdict["event_relevant"]:
+                        verdict["fix"] = "A rewritten version of the unrelated event."
+                elif not first:
+                    verdict["ok"] = other_entity not in item["text"]
+                verdicts.append(verdict)
+            answer = {"defence_relevant": True, "verdicts": verdicts}
+            self.assertTrue(req["accept_answer"](answer))
+            return [("ok", answer, {"model": "groq"})]
+
+        cheap = MagicMock()
+        cheap.request.side_effect = request
+        cheap.free_many.side_effect = review
+
+        texts, provider, _ = admit.review(cheap, news, version, items)
+        final = admit.rebuild(version, items, texts)
+        self.assertEqual(final["context"], relevant)
+        self.assertIsNone(final["supply_chain"])
+        self.assertIsNone(final["bigger_picture"])
+        self.assertEqual(final["context_sources"], version["context_sources"][:1])
+        self.assertEqual(cheap.free_many.call_count, 2)
+        second_packet = cheap.request.call_args.args[1]
+        self.assertNotIn(other_entity, second_packet["database"])
+        result = admit.decide(final, items, texts, False, 0)
+        self.assertEqual(result, ("PUBLISH", []))
+
+        cur = MagicMock()
+        row = {"synthesis_id": 1, "version": 1, "v": version}
+        self.assertEqual(admit.write(cur, row, final, *result, provider, "test"), 2)
+        sql, params = cur.execute.call_args_list[0].args
+        self.assertIn("INSERT INTO knowledge.synthesis_version", sql)
+        self.assertEqual(params[4], relevant)
+        self.assertIsNone(params[7])
+        self.assertEqual(json.loads(params[10]), final["context_sources"])
+
+    def test_syn_1753_same_company_different_product_and_country(self):
+        self.assert_foreign_background_is_removed(
+            "Shield maps Greek industrial role for X-BAT",
+            "Shield announced its Greek industrial agreements for X-BAT.",
+            "Shield previously presented the X-BAT project.",
+            "Shield and NIPPI signed a V-BAT maintenance agreement in Japan.",
+            "NIPPI provides maintenance support for V-BAT in Japan.",
+            "NIPPI",
+        )
+
+    def test_syn_1755_same_country_different_company_and_project(self):
+        self.assert_foreign_background_is_removed(
+            "The Netherlands takes a priority share in Intelic",
+            "The Dutch government announced a priority share in Intelic.",
+            "Intelic previously supplied software to the Dutch government.",
+            "The Netherlands signed a letter of intent with Guardian Dynamics for WARDEN.",
+            "Guardian Dynamics leads the separate WARDEN project.",
+            "Guardian Dynamics",
+        )
+
+    def test_syn_1756_same_sector_different_company_contract_and_funding(self):
+        self.assert_foreign_background_is_removed(
+            "Valarian announces a UK defence contract",
+            "Valarian received a contract for its own software.",
+            "Valarian previously introduced the software named in the contract.",
+            "Arondite won a separate UK contract. Arondite then closed a funding round.",
+            "Arondite works with its own investors.",
+            "Arondite",
+        )
+
+    def test_background_removal_alone_versions_card_and_unlinks_its_source(self):
+        version = dict(article(), context="A relevant milestone.\nAn unrelated milestone.",
+                       context_sources=[{"line": "An unrelated milestone.", "url": "https://other.example"}])
+        items = admit.review_items(version)
+        texts = {n: text for n, _, text in items if text != "An unrelated milestone."}
+        final = admit.rebuild(version, items, texts)
+        cur = MagicMock()
+        row = {"synthesis_id": 1, "version": 1, "v": version}
+        self.assertEqual(admit.write(cur, row, final, "PUBLISH", [], "groq", "test"), 2)
+        _, params = cur.execute.call_args_list[0].args
+        self.assertEqual(params[4], "A relevant milestone.")
+        self.assertEqual(json.loads(params[10]), [])
+
+    def test_missing_verdict_on_one_line_prevents_review(self):
+        original = dict(article(), supply_chain="An additional relationship awaits a verdict.")
+        items = admit.review_items(original)
+        reply = {
+            "defence_relevant": True,
+            "verdicts": [
+                {"n": n, "ok": True, "event_relevant": True}
+                for n, sec, _ in items if sec != "supply_chain"
+            ],
+        }
+        cheap = MagicMock()
+        cheap.free_many.return_value = [("ok", reply, {"model": "groq"})]
+        self.assertIsNone(admit.review(cheap, "Event source.", original, items))
 
 
 class ContextSourcesCarry(unittest.TestCase):
@@ -232,7 +360,9 @@ class ContextSourcesCarry(unittest.TestCase):
         self.assertEqual(cur.calls[0][1], ([4], 1))
         self.assertEqual(row["hold_seconds"], 7300)
         self.assertEqual(row["v"]["context_sources"], links)
-        new = admit.rebuild(row["v"], [], {0: "New headline"})
+        items = admit.review_items(row["v"])
+        texts = {n: ("New headline" if n == 0 else text) for n, _, text in items}
+        new = admit.rebuild(row["v"], items, texts)
         admit.write(cur, row, new, "PUBLISH", [], "p", "r")
         sql, args = [c for c in cur.calls if c[0].startswith("INSERT INTO knowledge.synthesis_version")][0]
         self.assertIn("context_sources", sql)

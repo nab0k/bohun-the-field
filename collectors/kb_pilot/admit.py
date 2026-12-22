@@ -3,9 +3,11 @@
 For each held pilot synthesis (HOLD owner_review or run_limit, generator kb-pilot|…):
 1. code checks: the parts the code wrote (context, policy direction, supply chain) come from verified rows; every
    number in the parts a model wrote (headline, what happened, bigger picture, why it matters) must be in the sources;
-2. a second free model of another provider reads every model-written sentence against the sources;
+2. a free reviewer checks model-written sentences against the sources and every context and supply-chain line
+   against the event in the original news;
 3. self-correction: a rejected sentence is replaced by the reviewer's fix when the fix passes the number check and a
-   second review; otherwise the sentence is dropped;
+   second review; otherwise the sentence is dropped. Rejected background lines are dropped without rewriting,
+   and surviving prose is reviewed again against the remaining evidence;
 4. decision: PUBLISH when the reviewer finds the brief relevant to the defence or dual-use industry (the pilot does
    not filter news before research, D-20261029-EXP028-COST; the feed does), the headline stands, "what happened" and "why it matters" keep text, at most half of the
    sentences were dropped, the story is not already in the feed and the run's limit is not reached; otherwise HOLD
@@ -25,9 +27,10 @@ from .pilot import numbers_in
 from .publish import clean_sources, headline_of
 from .prompts import REVIEW_SCHEMA, REVIEW_SYSTEM
 
-RULES = "auto-admission-v1"
+RULES = "auto-admission-v2"
 MODEL_SECTIONS = ("what_happened", "bigger_picture", "why_it_matters")
-CODE_SECTIONS = ("context", "policy_direction", "supply_chain")
+BACKGROUND_SECTIONS = ("context", "supply_chain")
+CODE_SECTIONS = ("policy_direction", *BACKGROUND_SECTIONS)
 MAX_DROP_SHARE = 0.5
 MAX_PUBLISH = 30
 MAX_REVIEW = 60
@@ -48,11 +51,15 @@ def numbers_ok(sentence, source_numbers):
 
 
 def review_items(version):
-    """Numbered model-written sentences: (n, section, text); n = 0 is the headline."""
+    """Numbered prose sentences and whole background lines; n = 0 is the headline."""
     items = [(0, "headline", version["headline"])]
     for section in MODEL_SECTIONS:
         for s in sentences(version.get(section)):
             items.append((len(items), section, s))
+    for section in BACKGROUND_SECTIONS:
+        for line in (version.get(section) or "").splitlines():
+            if line.strip():
+                items.append((len(items), section, line.strip()))
     return items
 
 
@@ -69,6 +76,7 @@ def verdicts_of(answer, items, require_relevance):
     if not isinstance(verdicts, list) or not verdicts:
         return None
     expected = {n for n, _, _ in items}
+    background = {n for n, section, _ in items if section in BACKGROUND_SECTIONS}
     by_number = {}
     for verdict in verdicts:
         if not isinstance(verdict, dict):
@@ -80,7 +88,13 @@ def verdicts_of(answer, items, require_relevance):
         if fix is not None and not isinstance(fix, str):
             return None
         by_number[n] = verdict
+    if any(type(by_number.get(n, {}).get("event_relevant")) is not bool for n in background):
+        return None
     return by_number
+
+
+def relevant_background(verdict):
+    return verdict.get("ok") is True and verdict.get("event_relevant") is True
 
 
 def corrected(items, verdicts, source_numbers):
@@ -88,7 +102,12 @@ def corrected(items, verdicts, source_numbers):
     keep, fixes, dropped = {}, {}, []
     for n, sec, text in items:
         v = verdicts.get(n)
-        if v and v.get("ok") is True and numbers_ok(text, source_numbers):
+        if sec in BACKGROUND_SECTIONS:
+            if relevant_background(v or {}):
+                keep[n] = text
+            else:
+                dropped.append(n)
+        elif v and v.get("ok") is True and numbers_ok(text, source_numbers):
             keep[n] = text
         elif v and (v.get("fix") or "").strip() and numbers_ok(v["fix"], source_numbers) and len(v["fix"]) >= 20:
             fixes[n] = v["fix"].strip()
@@ -103,6 +122,13 @@ def rebuild(version, items, texts):
     out["headline"] = headline_of(texts.get(0, ""))
     for section in MODEL_SECTIONS:
         out[section] = " ".join(texts[n] for n, sec, _ in items if sec == section and n in texts) or None
+    for section in BACKGROUND_SECTIONS:
+        out[section] = "\n".join(texts[n] for n, sec, _ in items if sec == section and n in texts) or None
+    retained_context = set((out["context"] or "").splitlines())
+    out["context_sources"] = [
+        source for source in version.get("context_sources") or []
+        if isinstance(source, dict) and source.get("line") in retained_context
+    ]
     out["why_it_matters"] = out["why_it_matters"] or ""
     out["sources"] = clean_sources(version.get("sources"))
     return out
@@ -121,7 +147,8 @@ def decide(version, items, texts, already_in_feed, published_so_far, max_publish
         reasons.append("what_happened_empty")
     if not (version.get("why_it_matters") or "").strip():
         reasons.append("why_it_matters_empty")
-    if len(items) - len(texts) > MAX_DROP_SHARE * len(items):
+    prose = [n for n, sec, _ in items if sec not in BACKGROUND_SECTIONS]
+    if sum(n not in texts for n in prose) > MAX_DROP_SHARE * len(prose):
         reasons.append("too_many_unsupported")
     if not (version.get("context") or version.get("supply_chain") or version.get("policy_direction")):
         reasons.append("no_background")
@@ -150,25 +177,35 @@ def ask_reviewer(cheap, packet, items, max_output, require_relevance=False):
 
 def review(cheap, sources_text, version, items):
     """Two review rounds with fixes; returns (texts n → sentence, provider, stats) or None if nobody answered."""
-    # The model sees at most SOURCE_CHARS of source evidence. Numbers hidden
-    # beyond this boundary must not make an otherwise unsupported claim pass.
     packet = review_packet(sources_text, version, items)
-    source_numbers = set(numbers_in(packet["sources"] + "\n" + packet["database"]))
     first = ask_reviewer(cheap, packet, items, max_output=4000, require_relevance=True)
     if first is None:
-        return None  # a malformed response leaves the draft eligible for another run
+        return None  # incomplete relevance coverage leaves the draft eligible for another run
     verdicts, provider, relevant = first
+    background = {n: text for n, sec, text in items if sec in BACKGROUND_SECTIONS}
+    retained = [text for n, text in background.items() if relevant_background(verdicts[n])]
+    # Numbers from rejected background must not support any other part of the summary.
+    policy = (version.get("policy_direction") or "")[:3000]
+    source_numbers = set(numbers_in("\n".join([packet["sources"], policy, *retained])))
     keep, fixes, dropped = corrected(items, verdicts, source_numbers)
     fixed = 0
-    if fixes:
-        again = [(n, sec, fixes[n]) for n, sec, _ in items if n in fixes]
-        second = ask_reviewer(cheap, review_packet(sources_text, version, again), again, max_output=3000)
+    removed_background = len(retained) != len(background)
+    recheck = dict(fixes)
+    if removed_background:
+        recheck.update((n, text) for n, text in keep.items() if n not in background)
+    if recheck:
+        again = [(n, sec, recheck[n]) for n, sec, _ in items if n in recheck]
+        reviewed_version = rebuild(version, items, keep)
+        second = ask_reviewer(cheap, review_packet(sources_text, reviewed_version, again), again, max_output=4000)
+        if second is None and removed_background:
+            return None  # surviving prose must be reviewed without the discarded evidence
         checked = second[0] if second else {}
         for n, _, text in again:
             if checked.get(n, {}).get("ok") is True:
                 keep[n] = text
-                fixed += 1
+                fixed += n in fixes
             else:
+                keep.pop(n, None)
                 dropped.append(n)
     return keep, provider, {"sentences": len(items), "fixed": fixed, "dropped": len(set(dropped)),
                             "relevant": relevant}
@@ -217,7 +254,8 @@ def in_feed(cur, event_id):
 
 def write(cur, row, new, decision, reasons, provider, run_ref):
     sid, old = row["synthesis_id"], row["version"]
-    changed = any((new.get(k) or None) != (row["v"].get(k) or None) for k in ("headline", "sources") + MODEL_SECTIONS)
+    changed = any((new.get(k) or None) != (row["v"].get(k) or None)
+                  for k in ("headline", "sources") + MODEL_SECTIONS + BACKGROUND_SECTIONS)
     version = old
     if changed and decision == "PUBLISH":  # a held text is not stored: only the decision and its reasons
 
