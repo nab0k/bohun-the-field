@@ -114,6 +114,48 @@ class SearchTest(unittest.TestCase):
         transport.assert_called_once()
         self.assertEqual(search.stats["disabled"], {"firecrawl": 429})
 
+    def test_linkup_uses_standard_prepaid_search_after_firecrawl(self):
+        requests = []
+        key = "fixture-linkup"
+
+        def transport(url, headers, body):
+            requests.append((url, headers, body))
+            if url == free_research.EXA_URL:
+                raise urllib.error.HTTPError(url, 402, "quota", {}, None)
+            if url == free_research.TAVILY_URL:
+                raise urllib.error.HTTPError(url, 432, "quota", {}, None)
+            if url == free_research.FIRECRAWL_URL:
+                raise urllib.error.HTTPError(url, 429, "IP limit", {}, None)
+            return {"results": [
+                {"url": "https://example.test/award", "name": "Award", "content": "Dated record"},
+                {"url": "file:///unusable", "name": "Invalid result"},
+            ]}
+
+        search = FreeSearch.from_env(env={"KB_FREE_SEARCH_CAP": "1", "EXA_API_KEY": "fixture-exa",
+                                          "TAVILY_API_KEY": "fixture-tavily", "KB_FIRECRAWL_SEARCH_CAP": "5",
+                                          "LINKUP_API_KEY": key}, transport=transport)
+        self.assertEqual(search("earlier award", before="2026-03-01"),
+                         [{"uri": "https://example.test/award", "title": "Award", "text": "Dated record"}])
+        self.assertEqual(search("beyond daily cap"), [])
+        self.assertEqual([url for url, _, _ in requests], [
+            free_research.EXA_URL, free_research.TAVILY_URL, free_research.FIRECRAWL_URL, free_research.LINKUP_URL
+        ])
+        self.assertEqual(requests[-1], (
+            free_research.LINKUP_URL, {"Authorization": f"Bearer {key}"},
+            {"q": "earlier award", "depth": "standard", "outputType": "searchResults", "maxResults": 5,
+             "includeImages": False, "toDate": "2026-02-28"},
+        ))
+        self.assertEqual(search.stats["by_provider"], {"linkup": 1})
+        self.assertEqual(search.stats["skipped_cap"], 1)
+
+    def test_linkup_quota_refusal_stops_requests_until_next_run(self):
+        transport = Mock(side_effect=urllib.error.HTTPError(free_research.LINKUP_URL, 429, "quota", {}, None))
+        search = FreeSearch.from_env(env={"LINKUP_API_KEY": "fixture-linkup"}, transport=transport)
+        self.assertEqual(search("first"), [])
+        self.assertEqual(search("second"), [])
+        transport.assert_called_once()
+        self.assertEqual(search.stats["disabled"], {"linkup": 429})
+
     def test_provider_shapes(self):
         seen = []
 

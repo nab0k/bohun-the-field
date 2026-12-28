@@ -21,6 +21,7 @@ from .prompts import RESEARCH_SCHEMA
 EXA_URL = "https://api.exa.ai/search"
 TAVILY_URL = "https://api.tavily.com/search"
 FIRECRAWL_URL = "https://api.firecrawl.dev/v2/search"
+LINKUP_URL = "https://api.linkup.so/v1/search"
 RESULTS = 5
 SNIPPET = 3000            # 08.12: with 1200 characters a page gave the model ~2 dated steps on average
 DEFAULT_CAP = 20          # topics per run, with fallback between providers (D2RC-01)
@@ -28,6 +29,7 @@ TERMINAL_HTTP = {
     "exa": {401, 402},
     "tavily": {401, 402, 432},
     "firecrawl": {401, 402, 403, 429},  # do not retry an anonymous access or IP quota refusal in this run
+    "linkup": {401, 402, 403, 429},  # 429 is also returned when the prepaid balance runs out
 }
 
 FREE_RESEARCH_SYSTEM = """You are the research desk of a defence-industry analysis service (BD, procurement, supply
@@ -83,7 +85,22 @@ def firecrawl(query, transport=http_post, before=None):
     response = transport(FIRECRAWL_URL, {}, body)
     if not isinstance(response, dict) or response.get("success") is not True:
         raise ValueError("invalid Firecrawl response")
-    results = (response.get("data") or {}).get("web") or []
+    return search_sources((response.get("data") or {}).get("web") or [], "title", "description")
+
+
+def linkup(key, query, transport=http_post, before=None):
+    """Standard search against the prepaid credit balance, at $0.005 per successful request."""
+    body = {"q": query, "depth": "standard", "outputType": "searchResults", "maxResults": RESULTS,
+            "includeImages": False}
+    if before:
+        body["toDate"] = (date.fromisoformat(before) - timedelta(days=1)).isoformat()
+    response = transport(LINKUP_URL, {"Authorization": "Bearer " + key}, body)
+    if not isinstance(response, dict) or not isinstance(response.get("results"), list):
+        raise ValueError("invalid Linkup response")
+    return search_sources(response["results"], "name", "content")
+
+
+def search_sources(results, title_field, text_field):
     sources = []
     for row in results:
         if not isinstance(row, dict):
@@ -91,7 +108,7 @@ def firecrawl(query, transport=http_post, before=None):
         url = row.get("url")
         if not isinstance(url, str) or not url.startswith(("https://", "http://")):
             continue
-        title, description = row.get("title"), row.get("description")
+        title, description = row.get(title_field), row.get(text_field)
         sources.append({"uri": url, "title": title if isinstance(title, str) else "",
                         "text": description[:SNIPPET] if isinstance(description, str) else ""})
         if len(sources) == RESULTS:
@@ -134,6 +151,9 @@ class FreeSearch:
         if firecrawl_cap > 0:
             providers.append(("firecrawl", lambda q, before=None: firecrawl(q, transport, before)))
             provider_caps["firecrawl"] = firecrawl_cap
+        linkup_key = key_line(env.get("LINKUP_API_KEY") or "")
+        if linkup_key:
+            providers.append(("linkup", lambda q, before=None: linkup(linkup_key, q, transport, before)))
         return cls(providers, int(env.get("KB_FREE_SEARCH_CAP") or DEFAULT_CAP), provider_caps)
 
     def _note(self, bucket, key):
