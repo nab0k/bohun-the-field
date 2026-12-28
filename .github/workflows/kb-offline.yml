@@ -6,6 +6,7 @@ on:
       - '.github/workflows/kb-offline.yml'
       - 'collectors/kb_pilot/**'
       - 'tests/kb_pilot/**'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -24,3 +25,29 @@ jobs:
           # Match the default execution environment in kb-daily.yml.
           KB_PAID_GEMINI: '0'
         run: python -B -m unittest discover -s tests/kb_pilot -t .
+  verify-linkup:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'nab0k/bohun-the-field' && github.ref == 'refs/heads/main' && github.actor == 'nab0k'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Verify one search against the Linkup credit balance
+        env:
+          LINKUP_API_KEY: ${{ secrets.LINKUP_API_KEY }}
+        run: |
+          python -B - <<'PY'
+          import json
+          import os
+          from datetime import date
+          from collectors.kb_pilot.free_research import FreeSearch
+
+          search = FreeSearch.from_env({"LINKUP_API_KEY": os.environ["LINKUP_API_KEY"], "KB_FREE_SEARCH_CAP": "1"})
+          sources = search("European Commission public procurement guidance", before=date.today().isoformat())
+          print("KB_LINKUP_CHECK " + json.dumps({"sources": len(sources), **search.stats}))
+          raise SystemExit(0 if sources else 1)
+          PY
