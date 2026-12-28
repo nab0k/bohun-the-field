@@ -43,9 +43,14 @@ jobs:
         run: python -m unittest discover -s tests -p "test_web_monitor_*.py"
       - name: Discover public pages
         if: github.event_name != 'pull_request'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          AUDIT_METADATA: ${{ inputs.audit_metadata }}
+          DISCOVERY_MODE: ${{ inputs.discovery_mode || 'channels' }}
+          INPUT_COUNTRY: ${{ inputs.country }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.audit_metadata }}" = "true" ]; then
-            python collectors/web_monitor/monitor.py --discovery-mode "${{ inputs.discovery_mode || 'channels' }}" --country "${{ inputs.country }}" --audit-metadata
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$AUDIT_METADATA" = "true" ]; then
+            python collectors/web_monitor/monitor.py --discovery-mode "$DISCOVERY_MODE" --country "$INPUT_COUNTRY" --audit-metadata
           else
-            python collectors/web_monitor/monitor.py --discovery-mode "${{ inputs.discovery_mode || 'channels' }}"
+            python collectors/web_monitor/monitor.py --discovery-mode "$DISCOVERY_MODE"
           fi
