@@ -26,6 +26,24 @@ LIMIT = 60000  # characters; GitHub allows about 65 000 for all dispatch inputs 
 CATALOGUE_SQL = """select name, coalesce(country, '') as country, created_at::date::text as added
 from companies.company where flags ? 'from_news' and status = 'candidate' order by created_at desc, id"""
 
+WEBSITES_SQL = """select id, website from companies.company
+where id = any(%(ids)s) and coalesce(website, '') <> ''"""
+
+
+def attach_websites(conn, cards):
+    """Attach stored https:// company websites from companies.company so the site profile and directory carry them."""
+    ids = [c['company_id'] for c in cards if c.get('company_id') and not c.get('website')]
+    if not ids:
+        return 0
+    by_id = {r['id']: r['website'].strip() for r in conn.execute(WEBSITES_SQL, {'ids': ids}).fetchall()
+             if isinstance(r.get('website'), str) and r['website'].strip().startswith('https://')}
+    added = 0
+    for c in cards:
+        if not c.get('website') and c.get('company_id') in by_id:
+            c['website'] = by_id[c['company_id']]
+            added += 1
+    return added
+
 
 # Cards withdrawn in the window (owner 25.11.2026 «Yes, defence codes only»: a card made from contracts that are not
 # defence ones): no approved level any more, a level rejected since then. The site removes their auto-built profile.
@@ -102,6 +120,7 @@ def main():
             every = conn.execute("select public.export_company_cards_b4('2000-01-01') as c").fetchone()['c'] or []
             cards += [c for c in every if c['company_id'] in more]
         G.attach(conn, cards)
+        attach_websites(conn, cards)
         catalogue = conn.execute(CATALOGUE_SQL.replace('order by', 'and created_at >= %(t)s order by'), {'t': since}).fetchall()
         withdrawn = conn.execute(WITHDRAWN_SQL, {'t': since}).fetchall()
     if out.suffix:  # a caller passing one file (kb-daily before the feed): the cards first, as before

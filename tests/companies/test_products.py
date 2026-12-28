@@ -176,5 +176,22 @@ class TestAsk(unittest.TestCase):
         self.assertIsNone(P.extract({'name': 'A'}, [], ('groq', 'u', 'k', 'm'), opener=None)['provider'])
 
 
+    def test_military_explosives_and_mcm_marked_specialized(self):
+        from collectors.companies import products as P
+        pages = [{'url': 'https://chemringnobel.no/products',
+                  'text': 'Chemring Nobel produces HMX and RDX military explosives and propellants for munitions.'},
+                 {'url': 'https://henriksen.no/mcm',
+                  'text': 'Our MCM launch and recovery system supports naval mine countermeasures operations.'}]
+        items = [{'name': 'HMX', 'kind': 'product', 'specialized': True,
+                  'quote': 'Chemring Nobel produces HMX and RDX military explosives and propellants for munitions.',
+                  'url': 'https://chemringnobel.no/products'},
+                 {'name': 'MCM', 'kind': 'product', 'specialized': True,
+                  'quote': 'Our MCM launch and recovery system supports naval mine countermeasures operations.',
+                  'url': 'https://henriksen.no/mcm'}]
+        kept, rejected = P.verify(items, pages)
+        self.assertEqual(rejected, [])
+        self.assertEqual([(x['name'], x['specialized']) for x in kept], [('HMX', True), ('MCM', True)])
+
+
 if __name__ == '__main__':
     unittest.main()

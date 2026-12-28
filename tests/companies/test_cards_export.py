@@ -60,5 +60,42 @@ class Withdrawn(unittest.TestCase):  # owner 25.11.2026: cards made from non-def
         self.assertEqual(E.chunks([], []), [])
 
 
+class WebsitesAndPrepublish(unittest.TestCase):
+    def test_attach_websites_fills_https_only(self):
+        class Cur:
+            def fetchall(self):
+                return [{'id': 'c1', 'website': 'https://acme.example/'},
+                        {'id': 'c2', 'website': 'http://insecure.example'},
+                        {'id': 'c3', 'website': ''}]
+
+        class Conn:
+            def execute(self, sql, params):
+                self.params = params
+                return Cur()
+
+        cards = [{'company_id': 'c1'}, {'company_id': 'c2'}, {'company_id': 'c3'},
+                 {'company_id': 'c4', 'website': 'https://existing.example'}]
+        conn = Conn()
+        added = E.attach_websites(conn, cards)
+        self.assertEqual(added, 1)
+        self.assertEqual(conn.params['ids'], ['c1', 'c2', 'c3'])
+        self.assertEqual(cards[0]['website'], 'https://acme.example/')
+        self.assertNotIn('website', cards[1])
+        self.assertEqual(cards[3]['website'], 'https://existing.example')
+
+    def test_prepublish_subproc_outcome_reports_returncode_and_sanitizes_secrets(self):
+        import types
+        pspec = importlib.util.spec_from_file_location('prepub', Path(__file__).resolve().parents[2] / 'scripts/companies-prepublish.py')
+        P = importlib.util.module_from_spec(pspec)
+        pspec.loader.exec_module(P)
+        ok = types.SimpleNamespace(returncode=0, stdout='{"cards": 5}\n', stderr='')
+        self.assertEqual(P.subproc_outcome(ok), '{"cards": 5}')
+        bad = types.SimpleNamespace(returncode=1, stdout='', stderr='Traceback...\nOperationalError: password=supersecret connection refused\n')
+        out = P.subproc_outcome(bad)
+        self.assertIn('rc=1', out)
+        self.assertIn('password=***', out)
+        self.assertNotIn('supersecret', out)
+
+
 if __name__ == '__main__':
     unittest.main()
