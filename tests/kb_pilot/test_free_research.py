@@ -68,6 +68,52 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(search.stats["by_provider"], {"tavily": 1})
         self.assertEqual(search.stats["disabled"], {"exa": 402})
 
+    def test_keyless_firecrawl_is_last_reserve_and_stops_at_its_own_cap(self):
+        requests = []
+
+        def transport(url, headers, body):
+            requests.append((url, headers, body))
+            if url == free_research.EXA_URL:
+                raise urllib.error.HTTPError(url, 402, "quota", {}, None)
+            if url == free_research.TAVILY_URL:
+                raise urllib.error.HTTPError(url, 432, "quota", {}, None)
+            return {"success": True, "data": {"web": [
+                {"url": "https://example.test/announcement", "title": "Announcement", "description": "Dated record"},
+                {"url": "javascript:alert(1)", "title": "Invalid result"},
+            ]}}
+
+        search = FreeSearch.from_env(env={"EXA_API_KEY": "fixture-exa", "TAVILY_API_KEY": "fixture-tavily",
+                                          "KB_FIRECRAWL_SEARCH_CAP": "2"}, transport=transport)
+        expected = [{"uri": "https://example.test/announcement", "title": "Announcement", "text": "Dated record"}]
+        self.assertEqual(search("first", before="2026-03-01"), expected)
+        self.assertEqual(search("second"), expected)
+        self.assertEqual(search("third"), [])
+        self.assertEqual([url for url, _, _ in requests], [
+            free_research.EXA_URL, free_research.TAVILY_URL, free_research.FIRECRAWL_URL, free_research.FIRECRAWL_URL
+        ])
+        self.assertEqual(requests[2][1], {})
+        self.assertEqual(requests[2][2], {"query": "first", "sources": ["web"], "limit": 5, "lane": "instant",
+                                         "date": {"to": "2026-02-28"}})
+        self.assertEqual(search.stats["provider_caps"], {"firecrawl": 2})
+        self.assertEqual(search.stats["by_provider"], {"firecrawl": 2})
+        self.assertEqual(search.stats["skipped_unavailable"], 1)
+
+    def test_firecrawl_is_skipped_when_exa_answers(self):
+        transport = Mock(return_value={"results": [{"url": "https://example.test/exa", "text": "Dated record"}]})
+        search = FreeSearch.from_env(env={"EXA_API_KEY": "fixture-exa", "KB_FIRECRAWL_SEARCH_CAP": "5"},
+                                     transport=transport)
+        self.assertEqual(search("q")[0]["uri"], "https://example.test/exa")
+        transport.assert_called_once()
+        self.assertEqual(search.stats["attempts"], {"exa": 1})
+
+    def test_keyless_rate_limit_stops_firecrawl_for_the_run(self):
+        transport = Mock(side_effect=urllib.error.HTTPError(free_research.FIRECRAWL_URL, 429, "IP limit", {}, None))
+        search = FreeSearch.from_env(env={"KB_FIRECRAWL_SEARCH_CAP": "5"}, transport=transport)
+        self.assertEqual(search("first"), [])
+        self.assertEqual(search("second"), [])
+        transport.assert_called_once()
+        self.assertEqual(search.stats["disabled"], {"firecrawl": 429})
+
     def test_provider_shapes(self):
         seen = []
 
