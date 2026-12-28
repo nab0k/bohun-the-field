@@ -39,7 +39,9 @@ jobs:
           GEMINI_FREE_API_KEY: ${{ secrets.GEMINI_FREE_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
-        run: python scripts/companies-triangulate-trial.py --n "${{ github.event.inputs.n || '100' }}" --searches "${{ github.event.inputs.searches || '100' }}"
+          INPUT_N: ${{ github.event.inputs.n || '100' }}
+          INPUT_SEARCHES: ${{ github.event.inputs.searches || '100' }}
+        run: python scripts/companies-triangulate-trial.py --n "$INPUT_N" --searches "$INPUT_SEARCHES"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
