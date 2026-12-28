@@ -13,6 +13,7 @@ Counts only in the log. Every step is bounded in time; a failing step never stop
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -25,6 +26,18 @@ from collectors.companies import autofill as A  # noqa: E402
 from collectors.companies import discovery as X  # noqa: E402
 from collectors.companies import products as P  # noqa: E402
 from collectors.companies.pg_store import connect_params  # noqa: E402
+
+_SECRET_RE = re.compile(r"(password|token|secret|key|apikey)\s*[=:]\s*\S+", re.I)
+
+
+def subproc_outcome(r):
+    """Last stdout line on success, or returncode + sanitized last stderr line on failure (never bare 'failed')."""
+    out_lines = [l.strip() for l in (r.stdout or '').splitlines() if l.strip()]
+    if r.returncode == 0 and out_lines:
+        return out_lines[-1][:200]
+    err_lines = [l.strip() for l in (r.stderr or '').splitlines() if l.strip()]
+    tail = _SECRET_RE.sub(r'\1=***', err_lines[-1]) if err_lines else (out_lines[-1] if out_lines else 'no output')
+    return f'failed (rc={r.returncode}): {tail}'[:200]
 
 
 def main():
@@ -80,9 +93,9 @@ def main():
     py = sys.executable
     if a.write:
         r = subprocess.run([py, str(ROOT / 'scripts/companies-edf-details.py'), '--write'], capture_output=True, text=True)
-        report['edf'] = (r.stdout.strip().splitlines() or ['failed'])[-1][:200]
+        report['edf'] = subproc_outcome(r)
     r = subprocess.run([py, str(ROOT / 'scripts/company-cards-export.py'), a.out], capture_output=True, text=True)
-    report['export'] = (r.stdout.strip().splitlines() or ['failed'])[-1][:200]
+    report['export'] = subproc_outcome(r)
     report['seconds'] = round(time.monotonic() - started)
     text = json.dumps(report, indent=1)
     print(text)

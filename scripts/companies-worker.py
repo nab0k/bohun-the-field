@@ -181,15 +181,19 @@ def main():
     py = sys.executable
     if a.write:  # 4. EDF details, then the export when something changed
         r = subprocess.run([py, str(ROOT / 'scripts/companies-edf-details.py'), '--write'], capture_output=True, text=True)
-        edf = (r.stdout.strip().splitlines() or ['{}'])[-1]
-        report['edf'] = edf[:160]
+        out_lines = [l.strip() for l in (r.stdout or '').splitlines() if l.strip()]
+        err_lines = [l.strip() for l in (r.stderr or '').splitlines() if l.strip()]
+        edf = out_lines[-1] if (r.returncode == 0 and out_lines) else f'failed (rc={r.returncode}): {(err_lines[-1] if err_lines else "no output")}'
+        report['edf'] = edf[:200]
         try:
             changed = changed or json.loads(edf).get('claims_enriched', 0) > 0
         except ValueError:
             pass
     if changed:
         r = subprocess.run([py, str(ROOT / 'scripts/company-cards-export.py'), a.out, str(a.hours)], capture_output=True, text=True)
-        report['export'] = (r.stdout.strip().splitlines() or ['failed'])[-1][:200]
+        out_lines = [l.strip() for l in (r.stdout or '').splitlines() if l.strip()]
+        err_lines = [l.strip() for l in (r.stderr or '').splitlines() if l.strip()]
+        report['export'] = (out_lines[-1] if (r.returncode == 0 and out_lines) else f'failed (rc={r.returncode}): {(err_lines[-1] if err_lines else "no output")}')[:200]
     else:
         for old in Path(a.out).glob('part-*.b64') if Path(a.out).is_dir() else []:
             old.unlink()

@@ -25,6 +25,7 @@ MILITARY = re.compile(
     r'defen[cs]e (?:forces|industry|sector|ministry|procurement|customers)|electronic warfare|'
     r'(?<!self-)(?<!self )defen[cs]e (?:solutions|systems|applications)|loitering munitions?|mortars?|howitzers?|'
     r'grenades?|warheads?|torpedo\w*|interceptors?|v?shorad|manpads|anti-(?:ship|tank|armou?r|aircraft)|'
+    r'hmx|rdx|nto|petn|propellants?|military explosives?|munitions?|mine countermeasures?|naval mines?|'
     r'counter-battery|istar|c4isr|c4istar|elint|sigint|comint|frigates?|corvettes?|submarines?|destroyers?|'
     r'fighter (?:jets?|aircraft)|armou?red|minomet\w*|granát\w*|houfnic\w*|'
     r'vojensk\w*|armád\w*|bojov\w*|protivzdušn\w*|ozbrojen\w*|elektronick\w* boj\w*|'
