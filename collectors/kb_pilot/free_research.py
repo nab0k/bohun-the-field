@@ -14,17 +14,20 @@ import re
 import threading
 import urllib.error
 import urllib.request
+from datetime import date, timedelta
 
 from .prompts import RESEARCH_SCHEMA
 
 EXA_URL = "https://api.exa.ai/search"
 TAVILY_URL = "https://api.tavily.com/search"
+FIRECRAWL_URL = "https://api.firecrawl.dev/v2/search"
 RESULTS = 5
 SNIPPET = 3000            # 08.12: with 1200 characters a page gave the model ~2 dated steps on average
 DEFAULT_CAP = 20          # topics per run, with fallback between providers (D2RC-01)
 TERMINAL_HTTP = {
     "exa": {401, 402},
     "tavily": {401, 402, 432},
+    "firecrawl": {401, 402, 403, 429},  # do not retry an anonymous access or IP quota refusal in this run
 }
 
 FREE_RESEARCH_SYSTEM = """You are the research desk of a defence-industry analysis service (BD, procurement, supply
@@ -72,6 +75,30 @@ def tavily(key, query, transport=http_post, before=None):  # no date filter: the
             for r in (data or {}).get("results") or [] if isinstance(r, dict) and r.get("url")]
 
 
+def firecrawl(query, transport=http_post, before=None):
+    """Keyless Instant Search, returning snippets without requesting page scraping."""
+    body = {"query": query, "sources": ["web"], "limit": RESULTS, "lane": "instant"}
+    if before:
+        body["date"] = {"to": (date.fromisoformat(before) - timedelta(days=1)).isoformat()}
+    response = transport(FIRECRAWL_URL, {}, body)
+    if not isinstance(response, dict) or response.get("success") is not True:
+        raise ValueError("invalid Firecrawl response")
+    results = (response.get("data") or {}).get("web") or []
+    sources = []
+    for row in results:
+        if not isinstance(row, dict):
+            continue
+        url = row.get("url")
+        if not isinstance(url, str) or not url.startswith(("https://", "http://")):
+            continue
+        title, description = row.get("title"), row.get("description")
+        sources.append({"uri": url, "title": title if isinstance(title, str) else "",
+                        "text": description[:SNIPPET] if isinstance(description, str) else ""})
+        if len(sources) == RESULTS:
+            break
+    return sources
+
+
 def key_line(text):
     """The key out of a secret that may carry a label and notes (19.11: EXA_API_KEY was set from the whole key file;
     05.12: 20 of 20 Exa calls per run failed with ValueError before HTTP). Same rule as A1SD providers.key_line: the
@@ -87,12 +114,13 @@ def key_line(text):
 class FreeSearch:
     """Search up to `cap` topics per run, trying the available providers in order."""
 
-    def __init__(self, providers, cap=DEFAULT_CAP):
+    def __init__(self, providers, cap=DEFAULT_CAP, provider_caps=None):
         self.providers, self.cap = providers, cap
         self.used, self.lock = 0, threading.Lock()
         self.disabled = {}
         self.stats = {"queries": 0, "skipped_cap": 0, "skipped_unavailable": 0,
-                      "attempts": {}, "by_provider": {}, "errors": {}, "disabled": self.disabled}
+                      "attempts": {}, "by_provider": {}, "errors": {}, "disabled": self.disabled,
+                      "provider_caps": dict(provider_caps or {})}
 
     @classmethod
     def from_env(cls, env=os.environ, transport=http_post):
@@ -101,14 +129,23 @@ class FreeSearch:
             key = key_line(env.get(var) or "")
             if key:
                 providers.append((name, lambda q, before=None, fn=fn, key=key: fn(key, q, transport, before)))
-        return cls(providers, int(env.get("KB_FREE_SEARCH_CAP") or DEFAULT_CAP))
+        firecrawl_cap = int(env.get("KB_FIRECRAWL_SEARCH_CAP") or 0)
+        provider_caps = {}
+        if firecrawl_cap > 0:
+            providers.append(("firecrawl", lambda q, before=None: firecrawl(q, transport, before)))
+            provider_caps["firecrawl"] = firecrawl_cap
+        return cls(providers, int(env.get("KB_FREE_SEARCH_CAP") or DEFAULT_CAP), provider_caps)
 
     def _note(self, bucket, key):
         self.stats[bucket][key] = self.stats[bucket].get(key, 0) + 1
 
+    def _available(self, name):
+        limit = self.stats["provider_caps"].get(name)
+        return name not in self.disabled and (limit is None or self.stats["attempts"].get(name, 0) < limit)
+
     def __call__(self, query, before=None):
         with self.lock:
-            if not any(name not in self.disabled for name, _ in self.providers):
+            if not any(self._available(name) for name, _ in self.providers):
                 self.stats["skipped_unavailable"] += 1
                 return []
             if self.used >= self.cap:
@@ -118,7 +155,7 @@ class FreeSearch:
             self.stats["queries"] += 1
         for name, call in self.providers:
             with self.lock:
-                if name in self.disabled:
+                if not self._available(name):
                     continue
                 self._note("attempts", name)
             try:
