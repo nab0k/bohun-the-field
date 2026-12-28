@@ -23,7 +23,7 @@ from pathlib import Path
 
 from ..synthesis.contracts import canonical, sha
 from .extract import WEAK_JUDGES
-from .pilot import numbers_in
+from .pilot import clean_signal_marker, is_non_english, numbers_in, strip_inline_refs
 from .publish import clean_sources, headline_of
 from .prompts import REVIEW_SCHEMA, REVIEW_SYSTEM
 
@@ -121,7 +121,12 @@ def rebuild(version, items, texts):
     out = dict(version)
     out["headline"] = headline_of(texts.get(0, ""))
     for section in MODEL_SECTIONS:
-        out[section] = " ".join(texts[n] for n, sec, _ in items if sec == section and n in texts) or None
+        joined = " ".join(texts[n] for n, sec, _ in items if sec == section and n in texts) or None
+        if joined:
+            joined = strip_inline_refs(joined)
+        if section == "bigger_picture" and joined:
+            joined = clean_signal_marker(joined)
+        out[section] = joined
     for section in BACKGROUND_SECTIONS:
         out[section] = "\n".join(texts[n] for n, sec, _ in items if sec == section and n in texts) or None
     retained_context = set((out["context"] or "").splitlines())
@@ -134,8 +139,18 @@ def rebuild(version, items, texts):
     return out
 
 
+def has_non_english_background(version):
+    for section in BACKGROUND_SECTIONS:
+        for line in (version.get(section) or "").splitlines():
+            if is_non_english(line):
+                return True
+    return False
+
+
 def decide(version, items, texts, already_in_feed, published_so_far, max_publish=MAX_PUBLISH, relevant=True):
     reasons = [] if relevant else ["not_defence_relevant"]
+    if has_non_english_background(version):
+        reasons.append("non_english_background")
     if not version.get("sources"):
         reasons.append("no_real_source")
     if not texts.get(0):

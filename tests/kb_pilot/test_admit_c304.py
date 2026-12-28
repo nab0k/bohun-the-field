@@ -448,6 +448,30 @@ class TwoPassAdmission(unittest.TestCase):
         self.assertNotIn("stop", late)
 
 
+class LanguageAndProseHygiene(unittest.TestCase):
+    def test_non_english_context_line_blocks_publication(self):
+        original = article()
+        original["context"] = (
+            "24 Dec 2026: El nuevo prototipo del avión de combate desarrollado por Turkish Aerospace Industries."
+        )
+        items = admit.review_items(original)
+        kept = {n: text for n, _, text in items}
+        final = admit.rebuild(original, items, kept)
+        decision, reasons = admit.decide(final, items, kept, False, 0)
+        self.assertEqual(decision, "HOLD")
+        self.assertIn("non_english_background", reasons)
+
+    def test_rebuild_cleans_glued_signal_marker_and_parenthesized_refs(self):
+        original = article()
+        original["what_happened"] = "ACME delivered equipment (N1, P1) to the depot."
+        original["bigger_picture"] = "Manufacturing expands rapidly (T1, T2) Signal: higher sustainment capacity."
+        items = admit.review_items(original)
+        kept = {n: text for n, _, text in items}
+        final = admit.rebuild(original, items, kept)
+        self.assertEqual(final["what_happened"], "ACME delivered equipment to the depot.")
+        self.assertEqual(final["bigger_picture"], "Manufacturing expands rapidly. Higher sustainment capacity.")
+
+
 if __name__ == "__main__":
     unittest.main()
 
